@@ -78,16 +78,16 @@ export async function upsertProducts(db: Db, candidates: Candidate[], chunk = 20
   return ids;
 }
 
-/** Titles of the deals that went (or are going) out in the last `hours`, for the "same thing" limit. */
-export async function recentDealTitles(db: Db, hours = 24): Promise<string[]> {
-  const rows = await db.query<{ title: string }>(
-    `SELECT pr.title FROM posts p JOIN products pr ON pr.id = p.product_id
+/** The deals that went (or are going) out in the last `hours`, for the "same thing" limit. */
+export async function recentDeals(db: Db, hours = 24): Promise<{ title: string; marketplace: string; externalId: string }[]> {
+  const rows = await db.query<{ title: string; marketplace: string; externalId: string }>(
+    `SELECT pr.title, pr.marketplace, pr.external_id AS "externalId" FROM posts p JOIN products pr ON pr.id = p.product_id
      WHERE p.kind = 'deal' AND p.created_at > now() - make_interval(hours => $1::int)
        AND p.preview_message_id IS NOT NULL
        AND p.status IN ('pending', 'queued', 'publishing', 'published', 'partial')`,
     [hours],
   );
-  return rows.map((r) => r.title);
+  return rows;
 }
 
 /**
@@ -315,11 +315,47 @@ export async function postImageFileId(db: Db, postId: number): Promise<string | 
 /** AI images made today (Brasília), for IMAGE_DAILY_LIMIT. */
 export async function generatedImagesToday(db: Db): Promise<number> {
   const rows = await db.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM posts
-     WHERE image_source = 'generated'
-       AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date = (now() AT TIME ZONE 'America/Sao_Paulo')::date`,
+    `SELECT count(*)::int AS n FROM image_usage
+     WHERE (created_at AT TIME ZONE 'America/Sao_Paulo')::date = (now() AT TIME ZONE 'America/Sao_Paulo')::date`,
   );
   return rows[0]?.n ?? 0;
+}
+
+/** Spent on paid image models this month (Brasília), for IMAGE_PAID_MONTHLY_USD. */
+export async function paidImageSpendThisMonth(db: Db): Promise<number> {
+  const rows = await db.query<{ usd: string }>(
+    `SELECT COALESCE(sum(cost_usd), 0)::text AS usd FROM image_usage
+     WHERE date_trunc('month', created_at AT TIME ZONE 'America/Sao_Paulo') = date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo')`,
+  );
+  return Number(rows[0]?.usd ?? 0);
+}
+
+export async function recordImageUsage(db: Db, model: string, costUsd: number): Promise<void> {
+  await db.query(`INSERT INTO image_usage (model, cost_usd) VALUES ($1, $2)`, [model, costUsd]);
+}
+
+/** Whether today's (Brasília) Mercado Livre batch already went to the admin. */
+export async function mlBatchSentToday(db: Db): Promise<boolean> {
+  const rows = await db.query(`SELECT 1 FROM ml_suggestions WHERE day = (now() AT TIME ZONE 'America/Sao_Paulo')::date LIMIT 1`);
+  return rows.length > 0;
+}
+
+export async function recentMlSuggestions(db: Db, days = 14): Promise<Set<string>> {
+  const rows = await db.query<{ external_id: string }>(
+    `SELECT external_id FROM ml_suggestions WHERE day > (now() AT TIME ZONE 'America/Sao_Paulo')::date - $1::int`,
+    [days],
+  );
+  return new Set(rows.map((r) => r.external_id));
+}
+
+export async function recordMlSuggestions(db: Db, items: { externalId: string; title: string }[]): Promise<void> {
+  for (const item of items) {
+    await db.query(
+      `INSERT INTO ml_suggestions (external_id, day, title) VALUES ($1, (now() AT TIME ZONE 'America/Sao_Paulo')::date, $2)
+       ON CONFLICT DO NOTHING`,
+      [item.externalId, item.title],
+    );
+  }
 }
 
 export async function setPreview(

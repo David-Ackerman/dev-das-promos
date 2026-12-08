@@ -4,11 +4,12 @@ import { approvePost, autoApproveOk, flagEndedDeals } from "./publish.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { pendingKeyboard, previewHtml, retryKeyboard, SEARCH_AGAIN, sendPreview, statusHeader, updatePreview } from "./preview.ts";
-import { decideImage } from "./images.ts";
+import { decideImage, type ImageTools } from "./images.ts";
+import { sendMlBatch } from "./mlbatch.ts";
 import { fetchAmazonCandidates } from "./providers/amazon.ts";
 import { fetchAmazonScrapedCandidates } from "./providers/amazon-scrape.ts";
 import { fetchShopeeCandidates, shopeeAffiliateLink } from "./providers/shopee.ts";
-import { productFamily, productKind, qualityProblem, topicsForRun } from "./quality.ts";
+import { limitedCategory, productFamily, productKind, qualityProblem, topicsForRun } from "./quality.ts";
 import { ADMIN_CAPTION_MINUTES, NEEDS_ADMIN, nicheFit, writeReviewedCaption } from "./review.ts";
 import {
   createPost,
@@ -17,10 +18,12 @@ import {
   failStuckPublishing,
   generatedImagesToday,
   getPost,
+  paidImageSpendThisMonth,
+  recordImageUsage,
   pendingTemplatePosts,
   lowestSeenPrices,
   recentCaptions,
-  recentDealTitles,
+  recentDeals,
   recentlyUsedProductIds,
   transition,
   updateCaption,
@@ -34,6 +37,8 @@ export interface CollectDeps {
   fetchAmazon?: (cfg: NonNullable<Config["amazon"]>) => Promise<Candidate[]>;
   fetchShopee?: (cfg: NonNullable<Config["shopee"]>) => Promise<Candidate[]>;
   fetchAmazonScrape?: typeof fetchAmazonScrapedCandidates;
+  /** Pixel work for product photos (the GitHub job passes src/jobs/image-tools.ts). */
+  imageTools?: ImageTools;
   log?: (msg: string) => void;
 }
 
@@ -236,12 +241,16 @@ export async function runCollect(
   let lowest = new Map<number, number>();
   const kindCounts = new Map<string, number>();
   const familyCounts = new Map<string, number>();
+  const categoryCounts = new Map<string, number>();
   if (!opts.dryRun) {
     const startedAt = await dbNow(db);
     for (const [key, id] of await upsertProducts(db, candidates)) productIds.set(key, id);
     used = await recentlyUsedProductIds(db, cfg.selection.cooldownDays);
     lowest = await lowestSeenPrices(db, [...new Set(productIds.values())], startedAt);
-    for (const title of await recentDealTitles(db, 24)) {
+    for (const deal of await recentDeals(db, 24)) {
+      const { title } = deal;
+      const category = limitedCategory(deal);
+      if (category) categoryCounts.set(category, (categoryCounts.get(category) ?? 0) + 1);
       const kind = productKind(title);
       kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1);
       const family = productFamily(title);
@@ -269,7 +278,14 @@ export async function runCollect(
     max: Math.min(cfg.selection.maxSameKindPerDay, 1),
     counts: familyCounts,
   };
-  let picks = pickCandidates(candidates, { ...base, limit, limits: [perTopic, perRunKind, perDayFamily] });
+  // Toys/collectibles and books: only a little of each a day.
+  const perDayCategory = (category: "toys" | "books", max: number) => ({
+    of: (c: Candidate) => (limitedCategory(c) === category ? category : undefined),
+    max,
+    counts: categoryCounts,
+  });
+  const categoryLimits = [perDayCategory("toys", cfg.selection.maxToysPerDay), perDayCategory("books", cfg.selection.maxBooksPerDay)];
+  let picks = pickCandidates(candidates, { ...base, limit, limits: [perTopic, perRunKind, perDayFamily, ...categoryLimits] });
   // An AI looks at a shortlist: off-theme items go, and at most 2 per theme (mug + coffee maker + kettle = one theme).
   const shortlist = pickCandidates(candidates, { ...base, limit: Math.max(limit * 3, 30) });
   const verdicts = await nicheFit(cfg.ai, shortlist).catch(() => undefined);
@@ -281,7 +297,7 @@ export async function runCollect(
     picks = pickCandidates(fitting, {
       ...base,
       limit,
-      limits: [perTopic, perRunKind, perDayFamily, { of: (c) => theme.get(c) || undefined, max: 2 }],
+      limits: [perTopic, perRunKind, perDayFamily, ...categoryLimits, { of: (c) => theme.get(c) || undefined, max: 2 }],
     });
   }
   const blocked = candidates.filter((c) => isBlocked(c.title, cfg.selection.blockedWords)).length;
@@ -305,17 +321,27 @@ export async function runCollect(
   for (const c of picks) {
     try {
       const ref = randomCode(10);
-      const reviewed = await writeReviewedCaption(cfg.ai, c, { ...SEARCH_CAPTION, recent });
-      const caption = reviewed.needsAdmin ? { ...reviewed.caption, model: NEEDS_ADMIN } : reviewed.caption;
-      recent.unshift(caption.caption);
-      aiError ||= caption.error ?? "";
       const image = await decideImage(
         cfg.ai,
         cfg.images,
         { title: c.title, imageUrl: c.imageUrl, marketplace: c.marketplace },
-        { generatedToday: () => (opts.dryRun ? Promise.resolve(0) : generatedImagesToday(db)), log },
+        {
+          generatedToday: () => (opts.dryRun ? Promise.resolve(0) : generatedImagesToday(db)),
+          paidThisMonth: () => paidImageSpendThisMonth(db),
+          record: (model, costUsd) => recordImageUsage(db, model, costUsd),
+          tools: deps.imageTools,
+          log,
+        },
         { dryRun: opts.dryRun },
       );
+      if (image.kind === "unusable") {
+        log(`Skipped ${c.externalId}: ${image.note}`);
+        continue;
+      }
+      const reviewed = await writeReviewedCaption(cfg.ai, c, { ...SEARCH_CAPTION, recent });
+      const caption = reviewed.needsAdmin ? { ...reviewed.caption, model: NEEDS_ADMIN } : reviewed.caption;
+      recent.unshift(caption.caption);
+      aiError ||= caption.error ?? "";
       if (opts.dryRun) {
         if (image.kind === "store" && image.note) log(`[image] ${image.note}`);
         log(`\n--- [dry-run] ${c.marketplace} ${c.externalId} score=${score(c).toFixed(1)} ---`);
@@ -370,6 +396,14 @@ export async function runCollect(
       result.autoApproved++;
     } catch (error) {
       result.errors.push(`#${id}: ${errorMessage(error)}`);
+    }
+  }
+
+  if (cfg.mercadolivre) {
+    try {
+      await sendMlBatch(cfg, db, { dryRun: opts.dryRun, log });
+    } catch (error) {
+      result.errors.push(`Mercado Livre: ${errorMessage(error)}`);
     }
   }
 

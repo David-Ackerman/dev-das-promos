@@ -6,8 +6,9 @@ import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
 import { decideImage } from "../images.ts";
 import { postImageUrl, swapPreviewPhoto } from "../preview.ts";
-import { generatedImagesToday, getPost, setPostImage } from "../repo.ts";
+import { generatedImagesToday, getPost, paidImageSpendThisMonth, recordImageUsage, setPostImage } from "../repo.ts";
 import { sendText } from "../telegram.ts";
+import { imageTools } from "./image-tools.ts";
 import type { PostRow } from "../types.ts";
 import { errorMessage, escapeHtml } from "../util.ts";
 
@@ -32,7 +33,13 @@ try {
       cfg.ai,
       cfg.images,
       { title: post.title, imageUrl: post.store_image_url ?? post.image_url, marketplace: post.marketplace },
-      { generatedToday: () => generatedImagesToday(db), log: console.log },
+      {
+        generatedToday: () => generatedImagesToday(db),
+        paidThisMonth: () => paidImageSpendThisMonth(db),
+        record: (model, costUsd) => recordImageUsage(db, model, costUsd),
+        tools: imageTools,
+        log: console.log,
+      },
       { force: mode === "force" },
     );
     if (decision.kind === "generated") {
@@ -40,7 +47,7 @@ try {
       const fileId = await swapPreviewPhoto(cfg, db, updated, decision.image);
       if (!fileId) throw new Error("Telegram didn't return the photo");
       await setPostImage(db, post.id, { url: postImageUrl(cfg, post.id), fileId, source: "generated", note: decision.note });
-      console.log(`#${post.id}: new AI image (${decision.model})`);
+      console.log(`#${post.id}: new image (${decision.model})`);
     } else if (decision.note) {
       // Keep an AI scene the post already has; otherwise just record why the store photo stayed.
       if (post.image_source !== "generated") await setPostImage(db, post.id, null, decision.note);

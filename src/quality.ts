@@ -104,6 +104,25 @@ export function isAudio(title: string): boolean {
   return hasAnyWord(title, AUDIO_WORDS);
 }
 
+/** Categories the channel only wants a little of (MAX_TOYS_PER_DAY, MAX_BOOKS_PER_DAY). */
+export type LimitedCategory = "toys" | "books";
+
+const BOOK_WORDS = ["livro", "livros", "manga", "mangas", "hq", "graphic novel", "box de livros"];
+const TOY_WORDS = [
+  "lego", "funko", "action figure", "figura de acao", "boneco", "bonecos", "miniatura", "colecionavel", "pokemon", "tcg", "booster",
+  "blister", "brinquedo", "quebra cabeca", "jogo de tabuleiro", "jogo de cartas", "hot wheels", "beyblade", "nerf", "figura colecionavel",
+];
+/** Video games with a toy brand in the name ("Pokémon Legends Switch") are games. */
+const VIDEOGAME_WORDS = ["nintendo switch", "switch", "ps4", "ps5", "playstation", "xbox"];
+
+export function limitedCategory(c: { title: string; marketplace: string; externalId: string; topic?: string }): LimitedCategory | undefined {
+  // Amazon's id of a printed book is its ISBN (digits), whatever the title says.
+  if (c.marketplace === "amazon" && /^\d{9}[\dX]$/i.test(c.externalId)) return "books";
+  if (hasAnyWord(c.title.replace(/manga (longa|curta)/gi, ""), BOOK_WORDS) || hasAnyWord(c.topic ?? "", BOOK_WORDS)) return "books";
+  if ((hasAnyWord(c.title, TOY_WORDS) || hasAnyWord(c.topic ?? "", TOY_WORDS)) && !hasAnyWord(c.title, VIDEOGAME_WORDS)) return "toys";
+  return undefined;
+}
+
 export interface QualityRules {
   /** Nothing cheaper than this (cents). */
   minPriceCents: number;

@@ -476,7 +476,10 @@ describe("X thread rules", () => {
   it("gives the day's first deal the link reply, later ones only the post, within the daily share", () => {
     assert.deepEqual(planXPost(cfg, post("shopee"), usage(), oct), { post: true, reply: true });
     const afterFirst = usage({ postsToday: 1, byStoreToday: { shopee: 1 }, spentTodayUsd: 0.215, spentMonthUsd: 0.215 });
-    assert.deepEqual(planXPost(cfg, post("amazon"), afterFirst, oct), { post: true, reply: false });
+    // No money left today for a second link: stays off X instead of going without it.
+    assert.equal(planXPost(cfg, post("amazon"), afterFirst, oct).post, false);
+    const richer = testConfig({ X_MONTHLY_BUDGET_USD: "65", X_DAILY_POSTS: "10" });
+    assert.deepEqual(planXPost(richer, post("amazon"), afterFirst, oct), { post: true, reply: true });
   });
   it("one slot per store, extra slots for Amazon / Mercado Livre, Shopee extras only for hardware", () => {
     const shopeeDone = usage({ postsToday: 1, byStoreToday: { shopee: 1 }, spentTodayUsd: 0.015 });

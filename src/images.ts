@@ -15,8 +15,10 @@ import { errorMessage, truncate } from "./util.ts";
  *
  * 1. a vision model looks at the photo (free: Gemini's free tier) → white
  *    background? lots of text? which scene fits?
- * 2. if needed and IMAGE_MODEL is set: the image model edits the photo
- *    ("gemini:<model>" via Google's API, or "openrouter:<model>").
+ * 2. if needed, the IMAGE_MODEL list is tried in order: Cloudflare Workers AI
+ *    (free daily allowance), then Gemini (paid, capped by IMAGE_PAID_MONTHLY_USD);
+ * 3. if none of them delivers, the jobs' ImageTools put the real product on the
+ *    channel's branded background. A white background never goes out.
  */
 
 export interface PhotoCheck {
@@ -28,7 +30,17 @@ export interface PhotoCheck {
 
 export type ImageDecision =
   | { kind: "store"; note?: string }
-  | { kind: "generated"; image: UploadedImage; note: string; model: string };
+  | { kind: "generated"; image: UploadedImage; note: string; model: string }
+  /** No photo, or a blank one: the search skips the product. */
+  | { kind: "unusable"; note: string };
+
+/** Pixel work (src/jobs/image-tools.ts). Passed in by the jobs: it needs a native library. */
+export interface ImageTools {
+  analyze(photo: UploadedImage): Promise<{ whiteBackground: boolean; blank: boolean }>;
+  /** The product on the channel's own background. */
+  brand(photo: UploadedImage): Promise<UploadedImage>;
+  shrink(photo: UploadedImage, max: number): Promise<UploadedImage>;
+}
 
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 7 * 1024 * 1024;
@@ -188,15 +200,49 @@ async function openRouterImage(baseUrl: string, apiKey: string, model: string, p
   return { bytes: fromBase64(m[2] as string), mime: m[1] as string };
 }
 
-/** Puts the product in its scene. `model` is "gemini:<model>" or "openrouter:<model>". */
-export async function generateScene(ai: AiConfig, model: string, photo: UploadedImage, title: string, scene: string): Promise<UploadedImage> {
+/** Cloudflare Workers AI, FLUX.2: the reference photo goes in as multipart (under 512x512). */
+async function cloudflareImage(cf: { accountId: string; token: string }, model: string, photo: UploadedImage, prompt: string): Promise<UploadedImage> {
+  const form = new FormData();
+  form.append("prompt", prompt);
+  form.append("input_image_0", new Blob([photo.bytes as Uint8Array<ArrayBuffer>], { type: photo.mime }), "product.jpg");
+  form.append("width", "1024");
+  form.append("height", "1024");
+  const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${cf.accountId}/ai/run/${model}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${cf.token}` },
+    body: form,
+    signal: AbortSignal.timeout(120_000),
+  });
+  const body = (await res.json().catch(() => ({}))) as { result?: { image?: string }; image?: string; errors?: { message?: string }[] };
+  const data = body.result?.image ?? body.image;
+  if (!res.ok || !data) throw new Error(`HTTP ${res.status} ${body.errors?.[0]?.message ?? "no image"}`.trim());
+  const bytes = fromBase64(data);
+  return { bytes, mime: bytes[0] === 0x89 ? "image/png" : "image/jpeg" };
+}
+
+/** Money one image of this model costs: Cloudflare's daily allowance and ":free" models cost nothing. */
+export function imageCost(cfg: ImageConfig, model: string): number {
+  return model.startsWith("cloudflare:") || model.endsWith(":free") ? 0 : cfg.paidCostUsd;
+}
+
+export function imageModels(cfg: ImageConfig): string[] {
+  return (cfg.model ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+}
+
+/** Puts the product in its scene with one model: "cloudflare:", "gemini:" or "openrouter:<model>". */
+export async function generateScene(ai: AiConfig, cfg: ImageConfig, model: string, photo: UploadedImage, title: string, scene: string, tools?: ImageTools): Promise<UploadedImage> {
   const at = model.indexOf(":");
   const provider = at > 0 ? model.slice(0, at).toLowerCase() : "";
   const name = model.slice(at + 1);
   const prompt = scenePrompt(title, scene);
   try {
+    if (provider === "cloudflare") {
+      if (!cfg.cloudflare) throw new Error("CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_AI_TOKEN are not set");
+      if (!tools) throw new Error("only runs in the GitHub jobs");
+      return await cloudflareImage(cfg.cloudflare, name, await tools.shrink(photo, 511), prompt);
+    }
     if (provider === "gemini") {
-      const key = ai.providers.gemini?.apiKey;
+      const key = cfg.geminiKey ?? ai.providers.gemini?.apiKey;
       if (!key) throw new Error("GEMINI_API_KEY is not set");
       return await geminiImage(key, name, photo, prompt);
     }
@@ -205,7 +251,7 @@ export async function generateScene(ai: AiConfig, model: string, photo: Uploaded
       if (!p?.apiKey) throw new Error("OPENROUTER_API_KEY is not set");
       return await openRouterImage(p.baseUrl, p.apiKey, name, photo, prompt);
     }
-    throw new Error('IMAGE_MODEL must start with "gemini:" or "openrouter:"');
+    throw new Error('IMAGE_MODEL entries start with "cloudflare:", "gemini:" or "openrouter:"');
   } catch (error) {
     throw new Error(`${model}: ${errorMessage(error)}`);
   }
@@ -214,13 +260,52 @@ export async function generateScene(ai: AiConfig, model: string, photo: Uploaded
 export interface ImageDeps {
   /** AI images already made today (for IMAGE_DAILY_LIMIT). */
   generatedToday: () => Promise<number>;
+  /** Spent on paid image models this month (for IMAGE_PAID_MONTHLY_USD). */
+  paidThisMonth?: () => Promise<number>;
+  /** Remembers an image a model made (and its cost). */
+  record?: (model: string, costUsd: number) => Promise<void>;
+  tools?: ImageTools;
   log?: (msg: string) => void;
+}
+
+/** The AI part: every model in order, within the daily limit and the monthly money. */
+async function aiScene(
+  ai: AiConfig,
+  cfg: ImageConfig,
+  photo: UploadedImage,
+  title: string,
+  scene: string,
+  deps: ImageDeps,
+): Promise<{ image: UploadedImage; model: string } | { why: string }> {
+  const log = deps.log ?? (() => {});
+  const models = imageModels(cfg);
+  if (!models.length) return { why: "sem modelo de imagem" };
+  if ((await deps.generatedToday()) >= cfg.dailyLimit) return { why: `limite de ${cfg.dailyLimit} imagens de IA por dia atingido` };
+  let why = "";
+  for (const model of models) {
+    const cost = imageCost(cfg, model);
+    if (cost > 0 && ((await deps.paidThisMonth?.()) ?? 0) + cost > cfg.paidMonthlyUsd + 1e-9) {
+      why = `orçamento de US$ ${cfg.paidMonthlyUsd} por mês para imagens pagas atingido`;
+      continue;
+    }
+    try {
+      const image = await generateScene(ai, cfg, model, photo, title, scene, deps.tools);
+      await deps.record?.(model, cost); // billed even if we turn the picture down
+      const result = await deps.tools?.analyze(image).catch(() => undefined);
+      if (result && (result.blank || result.whiteBackground)) throw new Error(`${model}: the picture came out blank or on white`);
+      return { image, model };
+    } catch (error) {
+      log(`scene generation failed: ${errorMessage(error)}`);
+      why = `a IA de imagem falhou: ${truncate(errorMessage(error), 120)}`;
+    }
+  }
+  return { why };
 }
 
 /**
  * Decides the post's photo. `force` (the 🖼️ button) skips the check and
- * always makes a new scene. Never throws: on any problem the store photo stays,
- * with a note for the admin.
+ * always makes a new picture. Never throws: on any problem the store photo
+ * stays (or, with ImageTools, gets the branded background), with a note.
  */
 export async function decideImage(
   ai: AiConfig,
@@ -230,11 +315,15 @@ export async function decideImage(
   opts: { force?: boolean; dryRun?: boolean } = {},
 ): Promise<ImageDecision> {
   const log = deps.log ?? (() => {});
-  if (!product.imageUrl) return { kind: "store" };
-  // Without an image model there's nothing to do about a bad photo, so don't even look.
-  if (!cfg.model) return { kind: "store" };
+  const { tools } = deps;
+  if (!product.imageUrl) return tools ? { kind: "unusable", note: "sem foto" } : { kind: "store" };
+  // Without an image model or tools there's nothing to do about a bad photo, so don't even look.
+  if (!imageModels(cfg).length && !tools) return { kind: "store" };
   const photo = await downloadPhoto(product.imageUrl);
-  if (!photo) return { kind: "store", note: "não consegui baixar a foto da loja" };
+  const note = "não consegui baixar a foto da loja";
+  if (!photo) return tools ? { kind: "unusable", note } : { kind: "store", note };
+  const pixels = await tools?.analyze(photo).catch(() => undefined);
+  if (pixels?.blank) return { kind: "unusable", note: "a foto da loja está em branco" };
 
   let check: PhotoCheck | undefined;
   if (cfg.checkModel) {
@@ -243,21 +332,22 @@ export async function decideImage(
       return undefined;
     });
   }
-  // Amazon's main photo is always on white (Amazon requires it), so no check needed to know.
-  const white = check?.whiteBackground ?? product.marketplace === "amazon";
+  // The pixels don't time out; without them or the check, Amazon's main photo is always on white.
+  const white = Boolean(pixels?.whiteBackground || (check?.whiteBackground ?? (!pixels && product.marketplace === "amazon")));
   const text = check?.tooMuchText ?? false;
   if (!opts.force && !white && !text) return { kind: "store" };
 
   const problem = opts.force ? "nova imagem" : text ? "foto da loja com muito texto" : "foto da loja com fundo branco";
   if (opts.dryRun) return { kind: "store", note: `${problem}: geraria uma cena (${check?.scene || "cena padrão"})` };
-  if ((await deps.generatedToday()) >= cfg.dailyLimit) {
-    return { kind: "store", note: `${problem}; limite de ${cfg.dailyLimit} imagens de IA por dia atingido` };
+  const made = await aiScene(ai, cfg, photo, product.title, check?.scene ?? "", deps);
+  if ("image" in made) return { kind: "generated", image: made.image, model: made.model, note: `🖼️ imagem de IA (${problem})` };
+  // The free fallback: only for white backgrounds (or on request); it wouldn't remove text.
+  if (tools && (white || opts.force)) {
+    try {
+      return { kind: "generated", image: await tools.brand(photo), model: "branded", note: `🖼️ fundo da marca (${problem}; ${made.why})` };
+    } catch (error) {
+      log(`branded background failed: ${errorMessage(error)}`);
+    }
   }
-  try {
-    const image = await generateScene(ai, cfg.model, photo, product.title, check?.scene ?? "");
-    return { kind: "generated", image, model: cfg.model, note: `🖼️ imagem de IA (${problem})` };
-  } catch (error) {
-    log(`scene generation failed: ${errorMessage(error)}`);
-    return { kind: "store", note: `${problem}; a IA de imagem falhou: ${truncate(errorMessage(error), 120)}` };
-  }
+  return { kind: "store", note: `${problem}; ${made.why}` };
 }

@@ -3,12 +3,13 @@
 import { runCollect } from "../collect.ts";
 import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
+import { imageTools } from "./image-tools.ts";
 
 const dryRun = process.argv.includes("--dry-run");
 const cfg = loadConfig(process.env);
 const db = createNodeDb(cfg.databaseUrl);
 try {
-  const result = await runCollect(cfg, db, {}, { dryRun });
+  const result = await runCollect(cfg, db, { imageTools }, { dryRun });
   console.log(JSON.stringify(result, null, 2));
   // Fail the GitHub run only when nothing worked, so you get an email.
   if (result.errors.length && result.previews === 0 && result.found === 0) process.exitCode = 1;

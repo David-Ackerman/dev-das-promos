@@ -79,6 +79,9 @@ export interface Config {
     maxSameKindPerDay: number;
     /** ...and per search run, so two of one kind never go out back to back (MAX_SAME_KIND_PER_RUN). */
     maxSameKindPerRun: number;
+    /** Toys/collectibles and books/manga a day. */
+    maxToysPerDay: number;
+    maxBooksPerDay: number;
     /** Price floor, audio brands/price, Shopee rating and sales (see quality.ts). */
     quality: QualityRules;
     /** Broad topics; each run searches `topicsPerRun` of them per store (COLLECT_TOPICS, TOPICS_PER_RUN). */
@@ -89,6 +92,8 @@ export interface Config {
   queue: QueueSettings;
   /** Previews with at least this discount (and real AI text, no fake discount) are approved automatically. 0 = off. */
   autoApproveMinDiscountPct: number;
+  /** Mercado Livre developer app: a daily batch of products for the admin to make affiliate links. */
+  mercadolivre?: { appId: string; clientSecret: string; picks: number; categories: string[] };
   /** Public deals page (GET /). */
   site: { name: string; telegramUrl?: string; whatsappUrl?: string; xUrl?: string; tiktokUrl?: string; googleVerification?: string; bingVerification?: string };
   /** IndexNow key (8-128 letters, digits, "-"): new deal pages are announced to Bing & co. Off when empty. */
@@ -104,12 +109,23 @@ export interface Config {
 }
 
 export interface ImageConfig {
-  /** Image model that makes the scene: "gemini:<model>" or "openrouter:<model>". Empty = never generate. */
+  /**
+   * Image models that make the scene, tried in order (comma separated):
+   * "cloudflare:<model>" (free daily allowance), "gemini:<model>" (paid) or
+   * "openrouter:<model>". Empty = no AI scenes (the branded background still applies).
+   */
   model?: string;
   /** Vision model that looks at the store photo (white background? lots of text?), any AI_MODEL-style entry. */
   checkModel?: string;
-  /** At most this many AI images a day (they cost money). */
+  /** At most this many AI images a day. */
   dailyLimit: number;
+  /** Money a month for paid image models (Gemini, paid OpenRouter); 0 = never use them. */
+  paidMonthlyUsd: number;
+  paidCostUsd: number;
+  /** Workers AI (the free first choice). */
+  cloudflare?: { accountId: string; token: string };
+  /** A separate billed Gemini key for images, so the text calls stay on the free tier. */
+  geminiKey?: string;
 }
 
 /** An OpenAI-compatible chat API. Free tiers are per provider, so several of them don't run out together. */
@@ -235,6 +251,8 @@ export function loadConfig(env: Env): Config {
       skipFakeDiscounts: bool(env.SKIP_FAKE_DISCOUNTS, true),
       maxSameKindPerDay: Math.max(1, int(env.MAX_SAME_KIND_PER_DAY, 2)),
       maxSameKindPerRun: Math.max(1, int(env.MAX_SAME_KIND_PER_RUN, 1)),
+      maxToysPerDay: Math.max(0, int(env.MAX_TOYS_PER_DAY, 1)),
+      maxBooksPerDay: Math.max(0, int(env.MAX_BOOKS_PER_DAY, 1)),
       quality: {
         minPriceCents: Math.round(Math.max(0, num(env.MIN_PRICE, 25)) * 100),
         audioMinCents: Math.round(Math.max(0, num(env.AUDIO_MIN_PRICE, 250)) * 100),
@@ -264,6 +282,10 @@ export function loadConfig(env: Env): Config {
         env.IMAGE_CHECK_MODEL?.trim() ||
         (env.GEMINI_API_KEY?.trim() ? "gemini:gemini-flash-latest" : list(env.AI_MODEL || env.OPENROUTER_MODEL)[0]),
       dailyLimit: Math.max(0, int(env.IMAGE_DAILY_LIMIT, 20)),
+      paidMonthlyUsd: Math.max(0, num(env.IMAGE_PAID_MONTHLY_USD, 5)),
+      paidCostUsd: Math.max(0, num(env.IMAGE_PAID_COST_USD, 0.034)),
+      cloudflare: cloudflareAi(env),
+      geminiKey: env.GEMINI_IMAGE_API_KEY?.trim() || env.GEMINI_API_KEY?.trim() || undefined,
     },
     amazonPartnerTag: env.AMAZON_PARTNER_TAG?.trim() || undefined,
     // Off by default (the owner's choice); POST_FOOTER="#publi · link de afiliado" turns it back on.
@@ -295,6 +317,15 @@ export function loadConfig(env: Env): Config {
       appSecret: env.SHOPEE_APP_SECRET.trim(),
       keywords: list(env.SHOPEE_KEYWORDS || DEFAULT_KEYWORDS),
       sortType: int(env.SHOPEE_SORT_TYPE, 2),
+    };
+  }
+
+  if (env.ML_APP_ID?.trim() && env.ML_CLIENT_SECRET?.trim()) {
+    config.mercadolivre = {
+      appId: env.ML_APP_ID.trim(),
+      clientSecret: env.ML_CLIENT_SECRET.trim(),
+      picks: Math.min(20, Math.max(1, int(env.ML_DAILY_PICKS, 6))),
+      categories: list(env.ML_CATEGORIES || "MLB1648,MLB1144,MLB1000,MLB1051"),
     };
   }
 
@@ -339,6 +370,12 @@ export function loadConfig(env: Env): Config {
     };
   }
   return config;
+}
+
+function cloudflareAi(env: Record<string, string | undefined>): ImageConfig["cloudflare"] {
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const token = (env.CLOUDFLARE_AI_TOKEN || env.CLOUDFLARE_API_TOKEN)?.trim();
+  return accountId && token ? { accountId, token } : undefined;
 }
 
 /** A site-verification code, or a whole <meta ... content="CODE"> tag pasted by mistake -> just the code. */
