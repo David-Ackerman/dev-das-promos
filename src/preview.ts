@@ -191,7 +191,7 @@ export async function sendPreview(cfg: Config, db: Db, post: PostRow, image?: Im
       console.warn(`AI image upload failed, using the store photo: ${(error as Error).message}`);
     }
   }
-  const note = image?.kind === "store" ? image.note : undefined;
+  const note = image && image.kind !== "generated" ? image.note : undefined;
   if (note) await setPostImage(db, post.id, null, note);
   const shown = { ...post, image_note: note ?? null };
   const { messageId, hasPhoto } = await sendPost(

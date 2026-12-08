@@ -465,7 +465,9 @@ always integer cents.
 | `src/bot.ts` | Telegram commands and buttons, links sent by the admin |
 | `src/http.ts` | Worker routes and cron dispatch |
 | `src/ai.ts` | Prompt, model fallback across providers, reply parsing |
-| `src/images.ts` | Photo check (white background / too much text) and AI scene (Gemini / OpenRouter image models) |
+| `src/images.ts` | Photo check and the fallback chain: Cloudflare Workers AI (free) → Gemini (paid, `IMAGE_PAID_MONTHLY_USD`) → branded background; spend in `image_usage` |
+| `src/jobs/image-tools.ts` | Pixel work with `sharp` (white/blank detection, branded background). Jobs only: never import it from Worker code |
+| `src/mlbatch.ts`, `src/providers/mercadolivre.ts` | Once a day, Mercado Livre best sellers (official API) sent to the admin to make affiliate links; table `ml_suggestions` |
 | `src/providers/amazon-scrape.ts` | Opt-in reader of public Amazon search pages (`AMAZON_SCRAPE=on`) |
 | `src/manual.ts` | Reading store pages for links the admin sends |
 | `src/pricecheck.ts` | Current price (Shopee API / store page) |

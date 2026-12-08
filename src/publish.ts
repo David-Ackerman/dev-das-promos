@@ -65,8 +65,8 @@ function daysInMonthBrasilia(now = new Date()): number {
  * - at most X_DAILY_POSTS posts a day;
  * - each store's first deal of the day gets a slot; extra slots go to Amazon /
  *   Mercado Livre, and to Shopee only for niche hardware (X_SHOPEE_EXTRA_WORDS);
- * - spending is capped per day (budget ÷ days in the month) and per month; the
- *   link reply ($0.20) is added only while it still fits today's share.
+ * - spending is capped per day (budget ÷ days in the month) and per month; every
+ *   post carries its link reply ($0.20), so one that doesn't fit stays off X.
  */
 export function planXPost(cfg: Config, post: PostRow, usage: XUsage, now = new Date()): XPlan {
   const x = cfg.x;
@@ -78,8 +78,8 @@ export function planXPost(cfg: Config, post: PostRow, usage: XUsage, now = new D
   const daily = x.monthlyBudgetUsd / daysInMonthBrasilia(now);
   const fits = (cost: number) =>
     usage.spentMonthUsd + cost <= x.monthlyBudgetUsd + 1e-9 && usage.spentTodayUsd + cost <= daily + 1e-9;
-  if (!fits(x.postCostUsd)) return { post: false, reply: false, reason: "orçamento do X para hoje/mês" };
-  return { post: true, reply: fits(x.postCostUsd + x.linkPostCostUsd) };
+  if (!fits(x.postCostUsd + x.linkPostCostUsd)) return { post: false, reply: false, reason: "orçamento do X para hoje/mês" };
+  return { post: true, reply: true };
 }
 
 /** X_MODE=thread: a post without link (cheaper and shown to more people), with the product photo, plus a reply with the link. */
@@ -92,7 +92,7 @@ async function publishXThread(cfg: Config, db: Db, post: PostRow, result: Publis
   }
   try {
     const link = goUrl(cfg, await getOrCreateLink(db, post.id, "x"));
-    const tail = plan.reply ? "👇 Link da oferta no primeiro comentário" : cfg.x.noLinkText;
+    const tail = "👇 Link da oferta no primeiro comentário";
     const text = renderX(renderInput(cfg, post, link), tail);
     // A missing or broken photo never blocks the post.
     const mediaId = await uploadProductImage(creds, post.image_url).catch((e) => {
@@ -104,12 +104,17 @@ async function publishXThread(cfg: Config, db: Db, post: PostRow, result: Publis
     await recordPublication(db, { postId: post.id, channel: "x", target: "", status: "sent", externalId: id });
     let label = mediaId ? "X (com foto)" : "X";
     if (plan.reply) {
+      const reply = () => postTweet(creds, `🛒 Link da oferta: ${link}`, { replyTo: id });
       try {
-        await postTweet(creds, `🛒 Link da oferta: ${link}`, { replyTo: id });
+        await reply().catch(async () => {
+          // X sometimes refuses a reply to a tweet it just created: wait a moment and try once more.
+          await new Promise((r) => setTimeout(r, 3_000));
+          return reply();
+        });
         await recordXUsage(db, post.id, "reply", cfg.x.linkPostCostUsd);
         label += " + link no comentário";
       } catch (error) {
-        label += ` (comentário com link falhou: ${errorMessage(error)})`;
+        label += ` (⚠️ comentário com link falhou, responda à mão com ${link}: ${errorMessage(error)})`;
       }
     }
     result.ok.push(label);

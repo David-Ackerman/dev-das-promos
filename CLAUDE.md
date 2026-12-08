@@ -44,7 +44,10 @@ up to date when you add a route, cron, workflow, table or provider).
 - Photos: a post's own photo (AI scene) lives in Telegram (`posts.image_file_id`)
   and is served at `/img/<id>.jpg`; `posts.image_url` points there and
   `POST_SELECT` returns it as `image_url` (else the store photo). The image
-  model must keep the product identical and add no text (`src/images.ts`).
+  model must keep the product identical and add no text (`src/images.ts`). A
+  white-background photo never goes out from the jobs: the last fallback is the
+  branded background (`src/jobs/image-tools.ts`, uses `sharp`, never import it
+  from Worker code). Mercado Livre is read only through its official API.
 - Coupons (`/cupom`, `src/coupon.ts`) are posts with `kind = 'coupon'`,
   `price_cents = 0` and their details in `posts.coupon` (jsonb). Product-only
   queries (site cards, deal pages, sitemap, roundup, price re-checks) must

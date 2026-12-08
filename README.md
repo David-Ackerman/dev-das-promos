@@ -110,6 +110,7 @@ Texto do post (optional; without it the AI writes one)
 - The numbers after the link are the price and the old price, in any order. Prices you type win over what the page says.
 - Your link is kept **exactly as you sent it**, so your affiliate tag is untouched (except the Amazon/Shopee cases above that had no tracking). Clicks still go through the bot's `/go` tracking.
 - From there it's the normal flow: preview, ✅ ❌ 🔄, publish.
+- **Mercado Livre every day:** with a free app at developers.mercadolivre.com.br (`ML_APP_ID`, `ML_CLIENT_SECRET`), the first search of the day sends you 6 best sellers; make the affiliate links in the app and send them back in one message.
 - **Many links at once:** send up to 20 links in one message, one per line (prices after each are optional). Up to 3 are read right away; more go to GitHub Actions (`links.yml`) and the previews arrive in a few minutes, followed by a summary. Handy for a batch of Mercado Livre affiliate links made in the affiliate portal.
 
 Links sent inside groups are ignored. Only your private chat with the bot counts.
