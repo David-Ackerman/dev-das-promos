@@ -224,7 +224,8 @@ src/
   publish.ts        approve → Telegram groups, WhatsApp, X                (Worker)
   http.ts           /go, /wa, /telegram/webhook routes; worker.ts wires Neon
   providers/        store APIs: amazon, amazon-scrape, shopee, aliexpress, mercadolivre
-  publishers/       whatsapp.ts, x.ts
+  channels/         one adapter per channel: telegram.ts, whatsapp.ts, x.ts (Worker)
+  publishers/       API clients the adapters use: whatsapp.ts, x.ts
   manual.ts         links you send to the bot -> product -> preview       (Worker)
   coupon.ts         /cupom: parse, how-to-use steps, validity             (Worker)
   schedule.ts       publishing queue timing; pricecheck.ts re-reads prices

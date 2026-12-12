@@ -16,7 +16,7 @@ import { createHandler, QUEUE_CRON, ROUNDUP_CRON } from "../src/http.ts";
 import { comparePrice } from "../src/pricecheck.ts";
 import { siteSource } from "../src/site.ts";
 import { socialCaption, stripEmoji, videoFilter, wrapLines } from "../src/video.ts";
-import { planXPost } from "../src/publish.ts";
+import { planXPost } from "../src/channels/x.ts";
 import { bestImageUrl } from "../src/publishers/x.ts";
 import { fetchShopeeItem } from "../src/providers/shopee.ts";
 import { formatSlot, nextSlot, parsePostingHours } from "../src/schedule.ts";

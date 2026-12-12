@@ -95,8 +95,8 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | **Mercado Livre** | Product / showcase pages | `meli.la` affiliate links open the showcase; the featured card gives name, photo, price | `src/manual.ts` |
 | **Groq · Gemini · OpenRouter** | Chat completions | One-joke captions + brand hashtag; tried in order, each with its own free quota | `src/ai/client.ts` |
 | **Telegram** | Bot API | Previews and buttons for the admin, posts in the groups, banners on ended deals | `src/telegram.ts`, `src/bot.ts` |
-| **X** | API v2 (pay-per-use) | Post without link + product photo, reply with the link, within the budget | `src/publishers/x.ts`, `src/publish.ts` |
-| **WhatsApp** | Share link · Evolution · Z-API | One-tap share for the admin, or automatic sending through a gateway | `src/publishers/whatsapp.ts`, `src/share.ts` |
+| **X** | API v2 (pay-per-use) | Post without link + product photo, reply with the link, within the budget | `src/channels/x.ts`, `src/publishers/x.ts` |
+| **WhatsApp** | Share link · Evolution · Z-API | One-tap share for the admin, or automatic sending through a gateway | `src/channels/whatsapp.ts`, `src/publishers/whatsapp.ts`, `src/share.ts` |
 | **Google Cloud VM** (only with `WHATSAPP_MODE=evolution`) | Evolution API in Docker (e2-micro, free) | Stays logged in to a dedicated WhatsApp number and sends the posts; each search run checks its session | `deploy/evolution/`, [WHATSAPP.md](./WHATSAPP.md) |
 | **GitHub API** | `workflow_dispatch` | Lets the Worker (cron, `/buscar`, AI retry) start Actions workflows | `triggerCollect` in `src/bot.ts` |
 
@@ -112,7 +112,7 @@ flowchart TB
   subgraph edge["Cloudflare Worker"]
     w["worker.ts"] --> neonhttp["@neondatabase/serverless<br/>(HTTP)"]
   end
-  shared["Shared, fetch-only modules<br/>collect · publish · ai · manual · pricecheck<br/>render · preview · telegram · providers · publishers"]
+  shared["Shared, fetch-only modules<br/>collect · publish · channels · ai · manual · pricecheck<br/>render · preview · telegram · providers · publishers"]
   repo["repo.ts — all SQL, behind the tiny Db interface (db.ts)"]
   jobs --> shared
   w --> shared
@@ -482,6 +482,17 @@ always integer cents.
 | ⚡ ↩️ | Publish a queued post now; back to preview |
 | 🔁 | Retry only the channels that failed |
 
+### Channels
+
+A post goes to every adapter in `src/channels/index.ts`, in order. `links` and `publications` store
+`channel` + `target`; a retry skips every `channel:target` already sent.
+
+| Channel | Mode | Targets | Extras |
+|---|---|---|---|
+| `telegram` | Automatic | Each `TELEGRAM_GROUP_IDS` | Banner on ended deals; weekly Top 10 |
+| `whatsapp` | `share`: button for the admin. `evolution`, `zapi`: automatic | Each `WHATSAPP_GROUP_IDS` | Session check every search run (Evolution); Top 10 by button only, in `share` mode |
+| `x` | `share`: button. `link`, `no-link`, `thread`: automatic | One account | `thread`: daily limit and budget (`planXPost`), link in a reply |
+
 ### AI tasks
 
 Every chat-model call goes through `runTask` (`src/ai/tasks.ts`). Defaults below; `AI_TASKS` changes them per task.
@@ -501,7 +512,8 @@ Every chat-model call goes through `runTask` (`src/ai/tasks.ts`). Defaults below
 | `src/collect.ts` | Search run: ranking, cooldowns, fake-discount filter, auto-approve, healing |
 | `src/review.ts` | Second AI: reviews each call line (rewrite once with the reason, then the admin is asked; after 1 h the Worker's 5-minute cron sends it with name and price only, `releaseUncaptioned`), and checks the shortlist against `NICHE` (off-theme out, at most 2 per theme) |
 | `src/quality.ts` | Which topics a run searches (a rotating few of `COLLECT_TOPICS`), quality rules (price floor, brand-name audio, Shopee rating/sales) and the "same kind" per-day limit |
-| `src/publish.ts` | Approve / queue / publish, price check gate, X thread rules, ended deals |
+| `src/publish.ts` | Approve / queue / publish, price check gate, ended deals. Sends by looping over the channels, never by name |
+| `src/channels/*` | One adapter per channel (table above): mode, targets, text, sending, budget, banner, Top 10, health check. `index.ts` lists them in sending order |
 | `src/bot.ts` | Telegram commands and buttons, links sent by the admin |
 | `src/http.ts` | Worker routes and cron dispatch |
 | `src/ai/client.ts` | The only code that calls chat models: fallback across providers, busy retries, timeouts, reading replies |

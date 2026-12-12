@@ -1,6 +1,6 @@
 import { createTimer, duration } from "./timing.ts";
 import { candidateFromPost, generateCaption, SEARCH_CAPTION } from "./ai.ts";
-import { ensureWhatsAppConnected, relinkMessage } from "./publishers/whatsapp.ts";
+import { CHANNELS } from "./channels/index.ts";
 import { approvePost, autoApproveOk, flagEndedDeals } from "./publish.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
@@ -197,12 +197,10 @@ export async function runCollect(
     }
   }
 
-  // WhatsApp through Evolution: reconnect a dropped session now, or tell the admin it needs a QR scan,
-  // instead of finding out post by post.
-  if (!opts.dryRun && cfg.whatsapp.mode === "evolution" && cfg.whatsapp.evolution) {
-    const state = await ensureWhatsAppConnected(cfg.whatsapp).catch((e: unknown) => `erro: ${errorMessage(e)}`);
-    if (state !== "open") result.errors.push(`${relinkMessage(cfg.whatsapp.evolution)} (estado: ${state})`);
-    else log("WhatsApp (Evolution): connected");
+  // A channel that can't send right now is fixed, or told to the admin, before the posts need it.
+  for (const ch of opts.dryRun ? [] : CHANNELS) {
+    const problem = ch.mode(cfg) === "auto" ? await ch.healthCheck?.(cfg, log) : undefined;
+    if (problem) result.errors.push(problem);
   }
   housekept();
 
