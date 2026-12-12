@@ -1,3 +1,4 @@
+import type { AiTracker } from "./ai/client.ts";
 import type { AmazonScrapeConfig } from "./providers/amazon-scrape.ts";
 import { DEFAULT_TOPICS, type QualityRules } from "./quality.ts";
 import { parsePostingHours, type QueueSettings } from "./schedule.ts";
@@ -146,6 +147,8 @@ export interface AiConfig {
   providers: Record<string, AiProvider>;
   /** Who the group is for (NICHE): only the public page uses it; captions are about the product. */
   niche?: string;
+  /** Where AI calls are measured (src/ai/track.ts); not a setting. */
+  tracker?: AiTracker;
 }
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1";

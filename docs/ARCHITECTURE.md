@@ -93,7 +93,7 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | **AliExpress** (optional) | Affiliate API (`api-sg.aliexpress.com/sync`, MD5-signed) | Name, photo, BRL price and commission for AliExpress links the admin sends, and their price check | `src/providers/aliexpress.ts` |
 | **Amazon** | Creators API · product pages | Search (needs an eligible account); pages read for links the admin sends and price checks | `src/providers/amazon.ts`, `src/manual.ts` |
 | **Mercado Livre** | Product / showcase pages | `meli.la` affiliate links open the showcase; the featured card gives name, photo, price | `src/manual.ts` |
-| **Groq · Gemini · OpenRouter** | Chat completions | One-joke captions + brand hashtag; tried in order, each with its own free quota | `src/ai.ts` |
+| **Groq · Gemini · OpenRouter** | Chat completions | One-joke captions + brand hashtag; tried in order, each with its own free quota | `src/ai/client.ts` |
 | **Telegram** | Bot API | Previews and buttons for the admin, posts in the groups, banners on ended deals | `src/telegram.ts`, `src/bot.ts` |
 | **X** | API v2 (pay-per-use) | Post without link + product photo, reply with the link, within the budget | `src/publishers/x.ts`, `src/publish.ts` |
 | **WhatsApp** | Share link · Evolution · Z-API | One-tap share for the admin, or automatic sending through a gateway | `src/publishers/whatsapp.ts`, `src/share.ts` |
@@ -326,6 +326,7 @@ erDiagram
   links ||--o{ clicks : "tracked"
   posts ||--o{ publications : "delivery attempts"
   posts ||--o{ x_usage : "paid X calls"
+  posts |o--o{ ai_calls : "measured AI calls"
 
   products {
     int id PK
@@ -415,6 +416,17 @@ erDiagram
     numeric cost_usd "0 = free"
     timestamptz created_at
   }
+  ai_calls {
+    bigint id PK
+    timestamptz at
+    text task "caption | coupon | review | niche | photo-check"
+    text model "the one that answered"
+    int ms
+    text outcome "ok | busy | timeout | unusable | error | http_N"
+    text runtime "worker | jobs"
+    int post_id FK
+    jsonb attempts "every model tried"
+  }
   ml_suggestions {
     text external_id PK
     date day PK "one batch a day"
@@ -456,7 +468,7 @@ always integer cents.
 | Command / button | Effect |
 |---|---|
 | `/pendentes`, `/fila` | Previews waiting; posts waiting for their slot |
-| `/stats [dias]` | Clicks per channel, group and site source (`web x`…), site visits per source, store, best hours, top products, X spend |
+| `/stats [dias]` | Clicks per channel, group and site source (`web x`…), site visits per source, store, best hours, top products, X spend, AI models (success rate and speed per task) |
 | `/buscar` | Search now (starts `collect.yml`) |
 | `/resumo` | Weekly Top 10 preview |
 | 🎬 / `/video id` | Short vertical video of a published deal (Reels / TikTok / Shorts) + caption, built in Actions (`src/video.ts`) |
@@ -479,7 +491,10 @@ always integer cents.
 | `src/publish.ts` | Approve / queue / publish, price check gate, X thread rules, ended deals |
 | `src/bot.ts` | Telegram commands and buttons, links sent by the admin |
 | `src/http.ts` | Worker routes and cron dispatch |
-| `src/ai.ts` | Prompt, model fallback across providers, reply parsing |
+| `src/ai/client.ts` | The only code that calls chat models: fallback across providers, busy retries, timeouts, reading replies |
+| `src/ai/track.ts` | Measures every AI call: a log line per attempt, a row per call in `ai_calls` (read by `/stats`) |
+| `src/ai.ts` | Caption prompts and reply parsing, templates |
+| `src/timing.ts` | Time per step of a search run (log line and the ⏱️ line of the summary) |
 | `src/images.ts` | Photo check and the fallback chain: Cloudflare Workers AI (free) → Gemini (paid, `IMAGE_PAID_MONTHLY_USD`) → branded background; spend in `image_usage` |
 | `src/jobs/image-tools.ts` | Pixel work with `sharp` (white/blank detection, branded background). Jobs only: never import it from Worker code |
 | `src/mlbatch.ts`, `src/providers/mercadolivre.ts` | Once a day, Mercado Livre best sellers (official API) sent to the admin to make affiliate links; table `ml_suggestions` |

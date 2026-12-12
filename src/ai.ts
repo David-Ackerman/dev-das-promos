@@ -1,7 +1,10 @@
+import { chat, type ChatRequest, type ModelEntry, type ReplySource, resolveModel } from "./ai/client.ts";
 import type { Config } from "./config.ts";
 import { inStore, storeName } from "./render.ts";
 import type { Candidate, PostRow } from "./types.ts";
-import { brl, errorMessage, sleep, truncate } from "./util.ts";
+import { brl, truncate } from "./util.ts";
+
+export { type ModelEntry, resolveModel };
 
 export interface Caption {
   caption: string; // Telegram / WhatsApp
@@ -214,6 +217,8 @@ export interface CaptionOptions {
   recent?: string[];
   /** A previous line the reviewer turned down, and why: the new one must fix that. */
   feedback?: { text: string; reason: string };
+  /** The post the caption is for, when it already exists (only for the measurements). */
+  postId?: number;
 }
 
 /** Tells the writer what the reviewer didn't like about its last line. */
@@ -225,9 +230,6 @@ export function feedbackBlock(feedback?: { text: string; reason: string }): stri
 
 /** GitHub Actions has no 30s limit: the search gives every model time and busy ones extra rounds. */
 export const SEARCH_CAPTION: CaptionOptions = { budgetMs: 90_000, perModelMs: 25_000 };
-
-/** HTTP 429 / 502 / 503 = the model is busy right now; worth trying again after the other models. */
-class BusyError extends Error {}
 
 /**
  * Reasoning models may wrap their answer in <think>…</think>, and some ignore the
@@ -242,97 +244,42 @@ export function parseAiReply(raw: string): { texto: string; tweet: string; tag?:
   return { texto: line, tweet: line };
 }
 
-type MessageContent = string | { type?: string; text?: string }[] | null | undefined;
-
-function contentText(content: MessageContent): string {
-  if (Array.isArray(content)) return content.map((part) => part.text ?? "").join("");
-  return content ?? "";
+/** A model's reply as a caption; throws with the reason when it can't be used. */
+function readCaption(text: string, source: ReplySource): Omit<Caption, "model"> | undefined {
+  // In the reasoning, only the final JSON counts, never the thinking around it.
+  const json = source === "reasoning" ? text.match(/\{[^{}]*"texto"[^{}]*\}/g)?.at(-1) : text;
+  if (!json) return undefined;
+  const parsed = parseAiReply(json);
+  const caption = shortCaption(cleanAiText(parsed.texto, 400), 1, 90);
+  const short = shortCaption(cleanAiText(parsed.tweet, 300), 1, 110);
+  // "...", "ok", a lone emoji: not a caption, let the next model try.
+  if ((caption.match(/\p{L}/gu) ?? []).length < 8) throw new Error(`reply too short: "${caption}"`);
+  return { caption, short: short || truncate(caption, 150), hashtag: cleanHashtag(parsed.tag), name: cleanProductName(parsed.nome) };
 }
 
-export interface ModelEntry {
-  /** As written in AI_MODEL, e.g. "groq:openai/gpt-oss-20b". */
-  label: string;
-  model: string;
-  baseUrl: string;
-  apiKey?: string;
+function captionRequest(candidate: Candidate, models: string[], opts: CaptionOptions): ChatRequest<Omit<Caption, "model">> {
+  return {
+    task: candidate.coupon ? "coupon" : "caption",
+    models,
+    system: candidate.coupon ? COUPON_PROMPT : SYSTEM_PROMPT,
+    user: facts(candidate) + recentBlock(opts.recent ?? []) + feedbackBlock(opts.feedback),
+    temperature: 0.9,
+    // Room for reasoning models to think *and* answer; without it some return an empty reply.
+    maxTokens: 1500,
+    budgetMs: opts.budgetMs ?? AI_BUDGET_MS,
+    perModelMs: opts.perModelMs ?? 12_000,
+    busyRetries: [2_000, 6_000, 15_000],
+    parse: readCaption,
+    postId: opts.postId,
+  };
 }
 
-/** "groq:x" -> Groq's x; "google/gemma:free" (no known prefix) -> the AI_BASE_URL provider. */
-export function resolveModel(cfg: Config["ai"], entry: string): ModelEntry {
-  const at = entry.indexOf(":");
-  const prefix = at > 0 ? entry.slice(0, at).toLowerCase() : "";
-  const provider = cfg.providers[prefix];
-  if (provider) return { label: entry, model: entry.slice(at + 1), ...provider };
-  return { label: entry, model: entry, baseUrl: cfg.baseUrl, apiKey: cfg.apiKey };
-}
-
-interface ChatMessage {
-  content?: MessageContent;
-  /** Reasoning models (via OpenRouter, Groq, …) may leave the answer here and `content` empty. */
-  reasoning?: string | null;
-  reasoning_content?: string | null;
-}
-
-/** One chat request. Exported for the AI check job. */
-export async function askModel(
-  cfg: Config["ai"],
-  entry: ModelEntry,
-  candidate: Candidate,
-  timeoutMs: number,
-  recent: string[] = [],
-  feedback?: { text: string; reason: string },
-): Promise<Caption> {
-  try {
-    if (!entry.apiKey) throw new Error("no API key for this provider");
-    const res = await fetch(`${entry.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${entry.apiKey}`,
-        "X-Title": "das-promos",
-      },
-      body: JSON.stringify({
-        model: entry.model,
-        temperature: 0.9,
-        // Room for reasoning models to think *and* answer; without it some return an empty reply.
-        max_tokens: 1500,
-        messages: [
-          { role: "system", content: candidate.coupon ? COUPON_PROMPT : SYSTEM_PROMPT },
-          { role: "user", content: facts(candidate) + recentBlock(recent) + feedbackBlock(feedback) },
-        ],
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const body = (await res.json().catch(() => ({}))) as {
-      choices?: { message?: ChatMessage }[];
-      error?: { message?: string };
-    };
-    if (!res.ok) {
-      const msg = `HTTP ${res.status} ${body.error?.message ?? ""}`.trim();
-      // 429 = rate limited, 502/503 = overloaded: both pass, so worth another round later.
-      throw [429, 502, 503].includes(res.status) ? new BusyError(msg) : new Error(msg);
-    }
-    const message = body.choices?.[0]?.message;
-    let parsed: { texto: string; tweet: string; tag?: string; nome?: string };
-    try {
-      parsed = parseAiReply(contentText(message?.content));
-    } catch (error) {
-      // Empty answer, but the JSON may sit at the end of the reasoning.
-      const reasoning = message?.reasoning ?? message?.reasoning_content ?? "";
-      const json = reasoning.match(/\{[^{}]*"texto"[^{}]*\}/g)?.at(-1);
-      if (!json) throw error;
-      parsed = parseAiJson(json);
-    }
-    const caption = shortCaption(cleanAiText(parsed.texto, 400), 1, 90);
-    const short = shortCaption(cleanAiText(parsed.tweet, 300), 1, 110);
-    // "...", "ok", a lone emoji: not a caption, let the next model try.
-    if ((caption.match(/\p{L}/gu) ?? []).length < 8) throw new Error(`reply too short: "${caption}"`);
-    return { caption, short: short || truncate(caption, 150), model: entry.label, hashtag: cleanHashtag(parsed.tag), name: cleanProductName(parsed.nome) };
-  } catch (error) {
-    // Every failure names its model, so the admin sees which ones were tried.
-    const msg = `${entry.label}: ${errorMessage(error)}`;
-    throw error instanceof BusyError ? new BusyError(msg) : new Error(msg);
-  }
+/** One model, one request. For the AI check job. */
+export async function askModel(cfg: Config["ai"], entry: ModelEntry, candidate: Candidate, timeoutMs: number): Promise<Caption> {
+  const request = captionRequest(candidate, [entry.label], { budgetMs: timeoutMs, perModelMs: timeoutMs });
+  const result = await chat(cfg, { ...request, busyRetries: [] });
+  if (!result.ok) throw new Error(result.errors.join(" | "));
+  return { ...result.out, model: result.model };
 }
 
 /**
@@ -346,42 +293,11 @@ export async function generateCaption(
   avoid?: string,
   opts: CaptionOptions = {},
 ): Promise<Caption> {
-  const entries = cfg.models.map((m) => resolveModel(cfg, m)).filter((e) => e.apiKey);
-  if (!entries.length) return templateCaption(candidate, Date.now(), avoid);
-  const deadline = Date.now() + (opts.budgetMs ?? AI_BUDGET_MS);
-  const perModel = opts.perModelMs ?? 12_000;
-  const errors: string[] = [];
-  let busy: ModelEntry[] = [];
-  const attempt = async (entry: ModelEntry): Promise<Caption | undefined> => {
-    const left = deadline - Date.now();
-    if (left < 2_000) {
-      errors.push(`${entry.label}: not tried (out of time)`);
-      return undefined;
-    }
-    try {
-      return await askModel(cfg, entry, candidate, Math.min(left, perModel), opts.recent, opts.feedback);
-    } catch (error) {
-      errors.push(errorMessage(error));
-      if (error instanceof BusyError) busy.push(entry);
-      return undefined;
-    }
-  };
-
-  for (const entry of entries) {
-    const caption = await attempt(entry);
-    if (caption) return caption;
-  }
-  for (const wait of [2_000, 6_000, 15_000]) {
-    if (!busy.length || deadline - Date.now() < wait + 3_000) break;
-    await sleep(wait);
-    const round = busy;
-    busy = [];
-    for (const entry of round) {
-      const caption = await attempt(entry);
-      if (caption) return caption;
-    }
-  }
-  const error = errors.join(" | ");
+  // No AI set up at all isn't an error to report.
+  if (!cfg.models.some((m) => resolveModel(cfg, m).apiKey)) return templateCaption(candidate, Date.now(), avoid);
+  const result = await chat(cfg, captionRequest(candidate, cfg.models, opts));
+  if (result.ok) return { ...result.out, model: result.model };
+  const error = result.errors.join(" | ");
   console.warn(`AI caption failed, using template: ${error}`);
   return { ...templateCaption(candidate, Date.now(), avoid), error };
 }

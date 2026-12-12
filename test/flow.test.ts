@@ -6,6 +6,9 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { healTemplateCaptions, runCollect } from "../src/collect.ts";
 import { createNodeDb } from "../src/db-node.ts";
+import { trackAiCalls } from "../src/ai/track.ts";
+import { generateCaption } from "../src/ai.ts";
+import { getStats } from "../src/repo.ts";
 import { createHandler } from "../src/http.ts";
 import { migrate } from "../src/migrate.ts";
 import { flagEndedDeals, releaseUncaptioned } from "../src/publish.ts";
@@ -46,6 +49,24 @@ describe("full flow", { skip: !hasDb && "no test database" }, () => {
     assert.deepEqual(await migrate(DB_URL, log), [], "second migrate is a no-op");
   });
   after(() => db.close());
+
+  it("measures AI calls in ai_calls and sums them up per model", async () => {
+    const tag = `m${suffix}`;
+    const f = mockFetch([["chat/completions", (c) => (c.body.model === `${tag}-busy` ? new Response("{}", { status: 400 }) : { choices: [{ message: { content: '{"texto":"Seu setup agradece","tweet":"Oi"}' } }] })]]);
+    const { cfg, flush } = trackAiCalls(testConfig({ AI_MODEL: `${tag}-busy,${tag}-ok` }), db, "jobs");
+    try {
+      await generateCaption(cfg.ai, shopeeOffers()[0]!);
+      await generateCaption(cfg.ai, shopeeOffers()[1]!);
+      await flush();
+      const rows = await db.query<{ model: string; outcome: string; runtime: string }>(`SELECT model, outcome, runtime FROM ai_calls WHERE model LIKE $1`, [`${tag}%`]);
+      assert.deepEqual(rows.map((r) => ({ ...r })), Array(2).fill({ model: `${tag}-ok`, outcome: "ok", runtime: "jobs" }), "one row per call");
+      const ai = (await getStats(db, 1)).ai.filter((a) => a.model.startsWith(tag)).sort((a, b) => a.model.localeCompare(b.model));
+      assert.deepEqual(ai.map((a) => [a.task, a.model, a.calls, a.ok]), [["caption", `${tag}-busy`, 2, 0], ["caption", `${tag}-ok`, 2, 2]]);
+      assert.ok(ai.every((a) => Number.isInteger(a.p50_ms) && a.p90_ms >= a.p50_ms));
+    } finally {
+      f.restore();
+    }
+  });
 
   it("collects, previews, approves, publishes, tracks clicks and reports stats", async () => {
     const cfg = testConfig({ X_MODE: "no-link", X_API_KEY: "a", X_API_SECRET: "b", X_ACCESS_TOKEN: "c", X_ACCESS_TOKEN_SECRET: "d" });
