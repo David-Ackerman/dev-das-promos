@@ -84,7 +84,7 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | | `deploy.yml` | Tests, backup, migrations, Worker deploy, Worker settings, Telegram webhook | see [Deploying](#3-deploying) |
 | | `backup.yml` | Daily `pg_dump`, kept 90 days as an artifact | — |
 | | `restore.yml` | By hand: puts a `db-backup-N` artifact back, only into an empty database | — |
-| | `ai-check.yml` | Measures how often the AI writes the caption (manual) | `src/jobs/ai-check.ts` |
+| | `ai-check.yml` | Tries an AI task with the production keys, side by side with changed settings (manual) | `src/jobs/ai-check.ts` |
 | | `video.yml` | 10 s vertical video of a deal for Reels / TikTok / Shorts, sent to the admin | `src/jobs/video.ts` → `src/video.ts` |
 | | `links.yml` | More than 3 product links in one admin message (e.g. a batch of `meli.la` links): each becomes a preview, no 30 s limit | `src/jobs/links.ts` → `postFromLink` in `src/bot.ts` |
 | | `ci.yml` | Typecheck + tests on pull requests (and inside `deploy.yml`) | `test/` |
@@ -357,6 +357,7 @@ erDiagram
     text short_title "short product name shown in posts"
     text hashtag "X"
     text ai_model "model | template | manual"
+    text prompt_version "caption@date; null = no AI"
     timestamptz scheduled_at "queue"
     boolean price_from_admin
     timestamptz deal_ended_at
@@ -468,7 +469,7 @@ always integer cents.
 | Command / button | Effect |
 |---|---|
 | `/pendentes`, `/fila` | Previews waiting; posts waiting for their slot |
-| `/stats [dias]` | Clicks per channel, group and site source (`web x`…), site visits per source, store, best hours, top products, X spend, AI models (success rate and speed per task) |
+| `/stats [dias]` | Clicks per channel, group and site source (`web x`…), site visits per source, store, best hours, top products, X spend, clicks per prompt version, AI models (success rate and speed per task) |
 | `/buscar` | Search now (starts `collect.yml`) |
 | `/resumo` | Weekly Top 10 preview |
 | 🎬 / `/video id` | Short vertical video of a published deal (Reels / TikTok / Shorts) + caption, built in Actions (`src/video.ts`) |
@@ -480,6 +481,18 @@ always integer cents.
 | ✅ ❌ 🔄 ✏️ | Approve, decline, new AI text, write your own text |
 | ⚡ ↩️ | Publish a queued post now; back to preview |
 | 🔁 | Retry only the channels that failed |
+
+### AI tasks
+
+Every chat-model call goes through `runTask` (`src/ai/tasks.ts`). Defaults below; `AI_TASKS` changes them per task.
+
+| Task | Asks | Models | When no model answers |
+|---|---|---|---|
+| `caption` | The call line of a deal, short name, hashtag | `AI_MODEL`, busy ones again after 2, 6 and 15 s | Template line; `heal.yml` or the next search tries again |
+| `coupon` | The call line of a coupon | same | Template line |
+| `review` | Is the line natural and right for the product? | `AI_MODEL`, each once | The line passes |
+| `niche` | Which products fit `NICHE`, and their theme | `AI_MODEL`, each once | Every product fits |
+| `photo-check` | White background? Too much text? Which scene? | `IMAGE_CHECK_MODEL` only | The photo's pixels decide |
 
 ### Source map
 
@@ -493,7 +506,12 @@ always integer cents.
 | `src/http.ts` | Worker routes and cron dispatch |
 | `src/ai/client.ts` | The only code that calls chat models: fallback across providers, busy retries, timeouts, reading replies |
 | `src/ai/track.ts` | Measures every AI call: a log line per attempt, a row per call in `ai_calls` (read by `/stats`) |
-| `src/ai.ts` | Caption prompts and reply parsing, templates |
+| `src/ai/tasks.ts` | The AI tasks (table below): default parameters, `runTask` |
+| `src/ai/prompts/*` | One prompt per file, each with a version saved in `posts.prompt_version` |
+| `src/ai/overrides.ts` | `AI_TASKS`: models and parameters per task without code |
+| `src/ai/text.ts` | What the models are told about a product, reading and cleaning replies, template lines |
+| `src/ai/images/*` | Image backends: Cloudflare Workers AI, Gemini, OpenRouter |
+| `src/ai.ts` | `generateCaption`: the caption task, or a template line when no model answers |
 | `src/timing.ts` | Time per step of a search run (log line and the ⏱️ line of the summary) |
 | `src/images.ts` | Photo check and the fallback chain: Cloudflare Workers AI (free) → Gemini (paid, `IMAGE_PAID_MONTHLY_USD`) → branded background; spend in `image_usage` |
 | `src/jobs/image-tools.ts` | Pixel work with `sharp` (white/blank detection, branded background). Jobs only: never import it from Worker code |

@@ -1,12 +1,20 @@
 name: AI check
 
-# Measures how often the AI writes the caption (vs the stock template) with the
-# production keys: Actions > AI check > Run workflow. Uses some AI quota.
+# Tries an AI task with the production keys, and compares it with changed settings
+# before they go into AI_TASKS: Actions > AI check > Run workflow. Uses some AI quota.
 on:
   workflow_dispatch:
     inputs:
       rounds: { description: "Rounds", default: "5" }
       products: { description: "Products per round", default: "10" }
+      task:
+        description: "AI task"
+        type: choice
+        default: caption
+        options: [caption, coupon, review, niche, photo-check]
+      set: { description: 'Settings to compare with the current ones, e.g. {"temperature":0.6}', default: "" }
+      model: { description: "Only this model, e.g. groq:openai/gpt-oss-120b", default: "" }
+      photo: { description: "Image URL (photo-check only)", default: "" }
 
 permissions:
   contents: read
@@ -54,4 +62,12 @@ jobs:
           X_API_SECRET: ${{ secrets.X_API_SECRET }}
           ZAPI_CLIENT_TOKEN: ${{ secrets.ZAPI_CLIENT_TOKEN }}
           ZAPI_TOKEN: ${{ secrets.ZAPI_TOKEN }}
-      - run: node src/jobs/ai-check.ts --rounds "${{ inputs.rounds }}" --products "${{ inputs.products }}"
+      # Inputs go through the environment: typed text must never become part of the command.
+      - run: node src/jobs/ai-check.ts --rounds "$ROUNDS" --products "$PRODUCTS" --task "$TASK" --set "$SET" --model "$MODEL" --photo "$PHOTO"
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          PRODUCTS: ${{ inputs.products }}
+          TASK: ${{ inputs.task }}
+          SET: ${{ inputs.set }}
+          MODEL: ${{ inputs.model }}
+          PHOTO: ${{ inputs.photo }}

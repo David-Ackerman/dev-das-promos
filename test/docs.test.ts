@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { ALL_TASKS } from "../src/ai/tasks.ts";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const list = (path: string) => readdirSync(new URL(`../${path}`, import.meta.url));
@@ -16,6 +17,9 @@ describe("docs/ARCHITECTURE.md keeps up with the code", () => {
     const crons = [...read("wrangler.toml").match(/^crons = \[(.*)\]/m)![1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
     assert.ok(crons.length >= 4);
     assert.deepEqual(crons.filter((c) => !doc.includes(`\`${c}\``)), []);
+  });
+  it("describes every AI task", () => {
+    assert.deepEqual(ALL_TASKS.map((t) => t.name).filter((n) => !doc.includes(`| \`${n}\` |`)), []);
   });
   it("mentions every table", () => {
     const tables = list("migrations").flatMap((f) => [...read(`migrations/${f}`).matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]!));

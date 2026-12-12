@@ -41,6 +41,7 @@ const WORKER_KEYS = [
   "AI_BASE_URL",
   "AI_API_KEY",
   "AI_MODEL",
+  "AI_TASKS",
   "GROQ_API_KEY",
   "GEMINI_API_KEY",
   "IMAGE_MODEL",
