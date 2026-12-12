@@ -1,0 +1,43 @@
+{
+  "calls": [],
+  "publications": [
+    {
+      "post_id": 7,
+      "channel": "whatsapp",
+      "target": "",
+      "status": "manual",
+      "external_id": null,
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [],
+    "failed": [],
+    "manual": [
+      [
+        {
+          "text": "📲 Enviar no WhatsApp",
+          "url": "https://promo.example.workers.dev/wa/whatsapp-p7"
+        }
+      ]
+    ],
+    "skipped": []
+  },
+  "done": [
+    "whatsapp:"
+  ],
+  "retry": {
+    "ok": [],
+    "failed": [],
+    "manual": [
+      [
+        {
+          "text": "📲 Enviar no WhatsApp",
+          "url": "https://promo.example.workers.dev/wa/whatsapp-p7"
+        }
+      ]
+    ],
+    "skipped": []
+  }
+}

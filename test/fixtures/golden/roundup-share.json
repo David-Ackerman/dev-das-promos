@@ -1,0 +1,47 @@
+{
+  "answer": "Resumo enviado! 🚀",
+  "calls": [
+    {
+      "call": "POST https://api.telegram.org/bot123:abc/sendMessage",
+      "body": {
+        "chat_id": "-1001",
+        "text": "🔥 <b>Top 2 da semana</b>\nAs promoções que mais bombaram nos últimos 7 dias 👇\n\n1. <b>Fone JBL Tune 520BT</b> — R$ 199,90 (-33%)\n👉 https://promo.example.workers.dev/go/telegram-1001-p7\n\n2. <b>Fone de Ouvido Bluetooth JBL Tune 520BT Preto &amp; Azul</b> — R$ 199,90\n👉 https://promo.example.workers.dev/go/telegram-1001-p9\n\n<i>Os preços podem ter mudado desde a postagem.</i>",
+        "parse_mode": "HTML",
+        "link_preview_options": {
+          "is_disabled": true
+        }
+      }
+    },
+    {
+      "call": "POST https://api.telegram.org/bot123:abc/sendMessage",
+      "body": {
+        "chat_id": "-1002",
+        "text": "🔥 <b>Top 2 da semana</b>\nAs promoções que mais bombaram nos últimos 7 dias 👇\n\n1. <b>Fone JBL Tune 520BT</b> — R$ 199,90 (-33%)\n👉 https://promo.example.workers.dev/go/telegram-1002-p7\n\n2. <b>Fone de Ouvido Bluetooth JBL Tune 520BT Preto &amp; Azul</b> — R$ 199,90\n👉 https://promo.example.workers.dev/go/telegram-1002-p9\n\n<i>Os preços podem ter mudado desde a postagem.</i>",
+        "parse_mode": "HTML",
+        "link_preview_options": {
+          "is_disabled": true
+        }
+      }
+    },
+    {
+      "call": "POST https://api.telegram.org/bot123:abc/editMessageText",
+      "body": {
+        "chat_id": "111",
+        "message_id": 900,
+        "text": "✅ <b>Resumo #1 enviado</b>\n<i>Enviado: Telegram -1001\nFalhou: -1002: Telegram sendMessage: chat not found</i>\n➖➖➖➖➖➖\n🔥 <b>Top 2 da semana</b>\nAs promoções que mais bombaram nos últimos 7 dias 👇\n\n1. <b>Fone JBL Tune 520BT</b> — R$ 199,90 (-33%)\n👉 https://promo.example.workers.dev/go/•••••••\n\n2. <b>Fone de Ouvido Bluetooth JBL Tune 520BT Preto &amp; Azul</b> — R$ 199,90\n👉 https://promo.example.workers.dev/go/•••••••\n\n<i>Os preços podem ter mudado desde a postagem.</i>",
+        "parse_mode": "HTML",
+        "reply_markup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "📲 Enviar no WhatsApp",
+                "url": "https://promo.example.workers.dev/wr/1"
+              }
+            ]
+          ]
+        }
+      }
+    }
+  ],
+  "whatsappUrl": "https://api.whatsapp.com/send?text=%F0%9F%94%A5%20*Top%202%20da%20semana*%0AAs%20promo%C3%A7%C3%B5es%20que%20mais%20bombaram%20nos%20%C3%BAltimos%207%20dias%20%F0%9F%91%87%0A%0A1.%20*Fone%20JBL%20Tune%20520BT*%20%E2%80%94%20R%24%20199%2C90%20(-33%25)%0A%F0%9F%91%89%20https%3A%2F%2Fpromo.example.workers.dev%2Fgo%2Fwhatsapp-p7%0A%0A2.%20*Fone%20de%20Ouvido%20Bluetooth%20JBL%20Tune%20520BT%20Preto%20%26%20Azul*%20%E2%80%94%20R%24%20199%2C90%0A%F0%9F%91%89%20https%3A%2F%2Fpromo.example.workers.dev%2Fgo%2Fwhatsapp-p9%0A%0A_Os%20pre%C3%A7os%20podem%20ter%20mudado%20desde%20a%20postagem._"
+}

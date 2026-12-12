@@ -1,0 +1,62 @@
+{
+  "calls": [
+    {
+      "call": "POST https://evo.test/message/sendMedia/promos",
+      "body": {
+        "number": "123@g.us",
+        "mediatype": "image",
+        "media": "https://cdn.store/fone.jpg",
+        "caption": "*MÚSICA SEM FIO O DIA INTEIRO*\n\nFone JBL Tune 520BT\n\nDe ~R$ 299,90~ por *R$ 199,90* na Shopee\nhttps://promo.example.workers.dev/go/whatsapp123gus-p7"
+      }
+    },
+    {
+      "call": "POST https://evo.test/message/sendText/promos",
+      "body": {
+        "number": "456@newsletter",
+        "text": "*MÚSICA SEM FIO O DIA INTEIRO*\n\nFone JBL Tune 520BT\n\nDe ~R$ 299,90~ por *R$ 199,90* na Shopee\nhttps://promo.example.workers.dev/go/whatsapp456newsletter-p7",
+        "linkPreview": true
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 7,
+      "channel": "whatsapp",
+      "target": "123@g.us",
+      "status": "sent",
+      "external_id": "wa-1",
+      "error": null
+    },
+    {
+      "post_id": 7,
+      "channel": "whatsapp",
+      "target": "456@newsletter",
+      "status": "sent",
+      "external_id": "wa-2",
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [
+      "WhatsApp 123@g.us",
+      "WhatsApp 456@newsletter"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  },
+  "done": [
+    "whatsapp:123@g.us",
+    "whatsapp:456@newsletter"
+  ],
+  "retry": {
+    "ok": [
+      "WhatsApp 123@g.us",
+      "WhatsApp 456@newsletter"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}

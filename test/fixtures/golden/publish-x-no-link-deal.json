@@ -1,0 +1,40 @@
+{
+  "calls": [
+    {
+      "call": "POST https://api.x.com/2/tweets",
+      "body": {
+        "text": "Música sem fio\n\nFone JBL Tune 520BT por R$ 199,90 (-33%)\n🔗 Link na bio\n#JBL"
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 7,
+      "channel": "x",
+      "target": "",
+      "status": "sent",
+      "external_id": "tweet-1",
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [
+      "X"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  },
+  "done": [
+    "x:"
+  ],
+  "retry": {
+    "ok": [
+      "X"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}

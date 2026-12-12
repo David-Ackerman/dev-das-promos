@@ -1,0 +1,21 @@
+[
+  {
+    "url": "https://api.groq.com/openai/v1/chat/completions",
+    "authorization": "Bearer gq",
+    "body": {
+      "model": "openai/gpt-oss-20b",
+      "temperature": 0.9,
+      "max_tokens": 1500,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Você escreve a frase de chamada de um post de CUPOM DE DESCONTO num canal/grupo brasileiro de promoções (Telegram e WhatsApp).\nAbaixo da frase o sistema coloca o código do cupom, o desconto, as regras e o passo a passo.\n\nComo a frase deve ser:\n- UMA frase curta (até uns 60 caracteres), no jeito de quem fala com amigo, chamando pra usar o cupom na loja.\n- Pode citar a loja e, se as regras deixarem claro, pra que serve (primeira compra, app, frete).\n- NÃO escreva o código, o valor, a porcentagem, datas, link, @menção ou hashtag (o sistema coloca).\n- NÃO use frases de vendedor: \"imperdível\", \"corre\", \"aproveite\", \"não perca\". No máximo 1 emoji.\n\nExemplos: \"Cupom fresquinho pra encher o carrinho na KaBuM!\" · \"Desconto extra na Shopee pra quem compra pelo app\" · \"Primeira compra na Amazon saindo mais barata\"\n\nResponda APENAS com JSON: {\"texto\": \"...\", \"tweet\": \"...\", \"tag\": \"...\"}\n- \"texto\": a frase (até 70 caracteres). \"tweet\": a mesma ou uma variação (até 100). \"tag\": o nome da loja sem espaços (ex.: \"KaBuM\", \"Shopee\")."
+        },
+        {
+          "role": "user",
+          "content": "Loja: KaBuM!\nTipo: cupom de desconto\nTem código para digitar no pagamento\nRegras: Só no app"
+        }
+      ]
+    }
+  }
+]

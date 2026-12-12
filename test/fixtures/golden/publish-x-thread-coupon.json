@@ -1,0 +1,60 @@
+{
+  "calls": [
+    {
+      "call": "POST https://api.x.com/2/tweets",
+      "body": {
+        "text": "Cupom fresquinho\n\n🎟️ Cupom TEC10 10% OFF na KaBuM! · mín. R$ 200,00, até 09/01 23:59\n👇 Link da oferta no primeiro comentário"
+      }
+    },
+    {
+      "call": "POST https://api.x.com/2/tweets",
+      "body": {
+        "text": "🛒 Link da oferta: https://promo.example.workers.dev/go/x-p8",
+        "reply": {
+          "in_reply_to_tweet_id": "tweet-1"
+        }
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 8,
+      "channel": "x",
+      "target": "",
+      "status": "sent",
+      "external_id": "tweet-1",
+      "error": null
+    }
+  ],
+  "xCalls": [
+    {
+      "post_id": 8,
+      "kind": "post",
+      "cost_usd": 0.015
+    },
+    {
+      "post_id": 8,
+      "kind": "reply",
+      "cost_usd": 0.2
+    }
+  ],
+  "result": {
+    "ok": [
+      "X + link no comentário"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  },
+  "done": [
+    "x:"
+  ],
+  "retry": {
+    "ok": [
+      "X"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}

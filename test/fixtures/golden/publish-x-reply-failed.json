@@ -1,0 +1,68 @@
+{
+  "calls": [
+    {
+      "call": "GET https://cdn.store/fone.jpg"
+    },
+    {
+      "call": "POST https://api.x.com/2/media/upload",
+      "body": [
+        "media",
+        "media_category"
+      ]
+    },
+    {
+      "call": "POST https://api.x.com/2/tweets",
+      "body": {
+        "text": "Música sem fio\n\nFone JBL Tune 520BT por R$ 199,90 (-33%)\n👇 Link da oferta no primeiro comentário\n#JBL",
+        "media": {
+          "media_ids": [
+            "media-1"
+          ]
+        }
+      }
+    },
+    {
+      "call": "POST https://api.x.com/2/tweets",
+      "body": {
+        "text": "🛒 Link da oferta: https://promo.example.workers.dev/go/x-p7",
+        "reply": {
+          "in_reply_to_tweet_id": "tweet-1"
+        }
+      }
+    },
+    {
+      "call": "POST https://api.x.com/2/tweets",
+      "body": {
+        "text": "🛒 Link da oferta: https://promo.example.workers.dev/go/x-p7",
+        "reply": {
+          "in_reply_to_tweet_id": "tweet-1"
+        }
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 7,
+      "channel": "x",
+      "target": "",
+      "status": "sent",
+      "external_id": "tweet-1",
+      "error": null
+    }
+  ],
+  "xCalls": [
+    {
+      "post_id": 7,
+      "kind": "post",
+      "cost_usd": 0.015
+    }
+  ],
+  "result": {
+    "ok": [
+      "X (com foto) (⚠️ comentário com link falhou, responda à mão com https://promo.example.workers.dev/go/x-p7: X: duplicate)"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}

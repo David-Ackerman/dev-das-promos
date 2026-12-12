@@ -1,0 +1,304 @@
+{
+  "first": {
+    "answer": "Publicado! 🚀",
+    "status": "partial",
+    "calls": [
+      {
+        "call": "POST https://api.telegram.org/bot123:abc/editMessageCaption",
+        "body": {
+          "chat_id": "111",
+          "message_id": 55,
+          "caption": "⏳ <b>#7 Publicando…</b>\n➖➖➖➖➖➖\n<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/•••••••",
+          "parse_mode": "HTML",
+          "reply_markup": {
+            "inline_keyboard": []
+          }
+        }
+      },
+      {
+        "call": "POST https://api.telegram.org/bot123:abc/sendPhoto",
+        "body": {
+          "chat_id": "-1001",
+          "photo": "https://cdn.store/fone.jpg",
+          "caption": "<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/telegram-1001-p7",
+          "parse_mode": "HTML"
+        }
+      },
+      {
+        "call": "POST https://api.telegram.org/bot123:abc/sendPhoto",
+        "body": {
+          "chat_id": "-1002",
+          "photo": "https://cdn.store/fone.jpg",
+          "caption": "<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/telegram-1002-p7",
+          "parse_mode": "HTML"
+        }
+      },
+      {
+        "call": "POST https://api.telegram.org/bot123:abc/sendMessage",
+        "body": {
+          "chat_id": "-1002",
+          "text": "<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/telegram-1002-p7",
+          "parse_mode": "HTML",
+          "link_preview_options": {
+            "is_disabled": false
+          }
+        }
+      },
+      {
+        "call": "POST https://evo.test/message/sendMedia/promos",
+        "body": {
+          "number": "123@g.us",
+          "mediatype": "image",
+          "media": "https://cdn.store/fone.jpg",
+          "caption": "*MÚSICA SEM FIO O DIA INTEIRO*\n\nFone JBL Tune 520BT\n\nDe ~R$ 299,90~ por *R$ 199,90* na Shopee\nhttps://promo.example.workers.dev/go/whatsapp123gus-p7"
+        }
+      },
+      {
+        "call": "POST https://evo.test/message/sendText/promos",
+        "body": {
+          "number": "456@newsletter",
+          "text": "*MÚSICA SEM FIO O DIA INTEIRO*\n\nFone JBL Tune 520BT\n\nDe ~R$ 299,90~ por *R$ 199,90* na Shopee\nhttps://promo.example.workers.dev/go/whatsapp456newsletter-p7",
+          "linkPreview": true
+        }
+      },
+      {
+        "call": "GET https://cdn.store/fone.jpg"
+      },
+      {
+        "call": "POST https://api.x.com/2/media/upload",
+        "body": [
+          "media",
+          "media_category"
+        ]
+      },
+      {
+        "call": "POST https://api.x.com/2/tweets",
+        "body": {
+          "text": "Música sem fio\n\nFone JBL Tune 520BT por R$ 199,90 (-33%)\n👇 Link da oferta no primeiro comentário\n#JBL",
+          "media": {
+            "media_ids": [
+              "media-1"
+            ]
+          }
+        }
+      },
+      {
+        "call": "POST https://api.telegram.org/bot123:abc/editMessageCaption",
+        "body": {
+          "chat_id": "111",
+          "message_id": 55,
+          "caption": "⚠️ <b>#7 Publicado</b>\n<i>Enviado: Telegram -1001, WhatsApp 456@newsletter\nFalhou: Telegram -1002: Telegram sendMessage: chat not found | WhatsApp 123@g.us: WhatsApp gateway HTTP 400: {\"message\":\"number not exists\"} | X: X: duplicate</i>\n➖➖➖➖➖➖\n<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/•••••••",
+          "parse_mode": "HTML",
+          "reply_markup": {
+            "inline_keyboard": [
+              [
+                {
+                  "text": "🔁 Tentar de novo",
+                  "callback_data": "t:7"
+                }
+              ]
+            ]
+          }
+        }
+      }
+    ],
+    "publications": [
+      {
+        "post_id": 7,
+        "channel": "telegram",
+        "target": "-1001",
+        "status": "sent",
+        "external_id": "2",
+        "error": null
+      },
+      {
+        "post_id": 7,
+        "channel": "telegram",
+        "target": "-1002",
+        "status": "failed",
+        "external_id": null,
+        "error": "Telegram sendMessage: chat not found"
+      },
+      {
+        "post_id": 7,
+        "channel": "whatsapp",
+        "target": "123@g.us",
+        "status": "failed",
+        "external_id": null,
+        "error": "WhatsApp gateway HTTP 400: {\"message\":\"number not exists\"}"
+      },
+      {
+        "post_id": 7,
+        "channel": "whatsapp",
+        "target": "456@newsletter",
+        "status": "sent",
+        "external_id": "wa-3",
+        "error": null
+      },
+      {
+        "post_id": 7,
+        "channel": "x",
+        "target": "",
+        "status": "failed",
+        "external_id": null,
+        "error": "X: duplicate"
+      }
+    ]
+  },
+  "retry": {
+    "answer": "Publicado! 🚀",
+    "status": "published",
+    "calls": [
+      {
+        "call": "POST https://api.telegram.org/bot123:abc/editMessageCaption",
+        "body": {
+          "chat_id": "111",
+          "message_id": 55,
+          "caption": "⏳ <b>#7 Publicando…</b>\n➖➖➖➖➖➖\n<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/•••••••",
+          "parse_mode": "HTML",
+          "reply_markup": {
+            "inline_keyboard": []
+          }
+        }
+      },
+      {
+        "call": "POST https://api.telegram.org/bot123:abc/sendPhoto",
+        "body": {
+          "chat_id": "-1002",
+          "photo": "https://cdn.store/fone.jpg",
+          "caption": "<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/telegram-1002-p7",
+          "parse_mode": "HTML"
+        }
+      },
+      {
+        "call": "POST https://evo.test/message/sendMedia/promos",
+        "body": {
+          "number": "123@g.us",
+          "mediatype": "image",
+          "media": "https://cdn.store/fone.jpg",
+          "caption": "*MÚSICA SEM FIO O DIA INTEIRO*\n\nFone JBL Tune 520BT\n\nDe ~R$ 299,90~ por *R$ 199,90* na Shopee\nhttps://promo.example.workers.dev/go/whatsapp123gus-p7"
+        }
+      },
+      {
+        "call": "GET https://cdn.store/fone.jpg"
+      },
+      {
+        "call": "POST https://api.x.com/2/media/upload",
+        "body": [
+          "media",
+          "media_category"
+        ]
+      },
+      {
+        "call": "POST https://api.x.com/2/tweets",
+        "body": {
+          "text": "Música sem fio\n\nFone JBL Tune 520BT por R$ 199,90 (-33%)\n👇 Link da oferta no primeiro comentário\n#JBL",
+          "media": {
+            "media_ids": [
+              "media-1"
+            ]
+          }
+        }
+      },
+      {
+        "call": "POST https://api.x.com/2/tweets",
+        "body": {
+          "text": "🛒 Link da oferta: https://promo.example.workers.dev/go/x-p7",
+          "reply": {
+            "in_reply_to_tweet_id": "tweet-4"
+          }
+        }
+      },
+      {
+        "call": "POST https://api.telegram.org/bot123:abc/editMessageCaption",
+        "body": {
+          "chat_id": "111",
+          "message_id": 55,
+          "caption": "✅ <b>#7 Publicado</b>\n<i>Enviado: Telegram -1001, Telegram -1002, WhatsApp 123@g.us, WhatsApp 456@newsletter, X (com foto) + link no comentário</i>\n➖➖➖➖➖➖\n<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/•••••••",
+          "parse_mode": "HTML",
+          "reply_markup": {
+            "inline_keyboard": []
+          }
+        }
+      }
+    ],
+    "publications": [
+      {
+        "post_id": 7,
+        "channel": "telegram",
+        "target": "-1001",
+        "status": "sent",
+        "external_id": "2",
+        "error": null
+      },
+      {
+        "post_id": 7,
+        "channel": "telegram",
+        "target": "-1002",
+        "status": "failed",
+        "external_id": null,
+        "error": "Telegram sendMessage: chat not found"
+      },
+      {
+        "post_id": 7,
+        "channel": "whatsapp",
+        "target": "123@g.us",
+        "status": "failed",
+        "external_id": null,
+        "error": "WhatsApp gateway HTTP 400: {\"message\":\"number not exists\"}"
+      },
+      {
+        "post_id": 7,
+        "channel": "whatsapp",
+        "target": "456@newsletter",
+        "status": "sent",
+        "external_id": "wa-3",
+        "error": null
+      },
+      {
+        "post_id": 7,
+        "channel": "x",
+        "target": "",
+        "status": "failed",
+        "external_id": null,
+        "error": "X: duplicate"
+      },
+      {
+        "post_id": 7,
+        "channel": "telegram",
+        "target": "-1002",
+        "status": "sent",
+        "external_id": "2",
+        "error": null
+      },
+      {
+        "post_id": 7,
+        "channel": "whatsapp",
+        "target": "123@g.us",
+        "status": "sent",
+        "external_id": "wa-3",
+        "error": null
+      },
+      {
+        "post_id": 7,
+        "channel": "x",
+        "target": "",
+        "status": "sent",
+        "external_id": "tweet-4",
+        "error": null
+      }
+    ],
+    "xCalls": [
+      {
+        "post_id": 7,
+        "kind": "post",
+        "cost_usd": 0.015
+      },
+      {
+        "post_id": 7,
+        "kind": "reply",
+        "cost_usd": 0.2
+      }
+    ]
+  }
+}

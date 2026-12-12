@@ -1,0 +1,43 @@
+{
+  "calls": [],
+  "publications": [
+    {
+      "post_id": 8,
+      "channel": "x",
+      "target": "",
+      "status": "manual",
+      "external_id": null,
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [],
+    "failed": [],
+    "manual": [
+      [
+        {
+          "text": "🐦 Postar no X",
+          "url": "https://promo.example.workers.dev/x/x-p8"
+        }
+      ]
+    ],
+    "skipped": []
+  },
+  "done": [
+    "x:"
+  ],
+  "retry": {
+    "ok": [],
+    "failed": [],
+    "manual": [
+      [
+        {
+          "text": "🐦 Postar no X",
+          "url": "https://promo.example.workers.dev/x/x-p8"
+        }
+      ]
+    ],
+    "skipped": []
+  }
+}

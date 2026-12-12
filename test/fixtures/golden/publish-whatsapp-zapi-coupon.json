@@ -1,0 +1,41 @@
+{
+  "calls": [
+    {
+      "call": "POST https://api.z-api.io/instances/i/token/t/send-text",
+      "body": {
+        "phone": "789",
+        "message": "*CUPOM FRESQUINHO NA KABUM!*\n\n🎟️ *Cupom KaBuM!: 10% OFF*\n🔑 Código: `TEC10`\n🛒 Compras a partir de R$ 200,00 · desconto máximo de R$ 50,00\n⏰ Válido até 09/01 às 23:59\n\n📋 *Como usar*\n1. Toque no link e coloque os produtos no carrinho\n2. No pagamento, procure o campo \"Cupom\" (ou \"Código de desconto\"), cole `TEC10` e toque em Aplicar\n3. O carrinho precisa ter pelo menos R$ 200,00\n4. Confira o desconto antes de pagar\n• Só no app\n\n👉 https://promo.example.workers.dev/go/whatsapp789-p8"
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 8,
+      "channel": "whatsapp",
+      "target": "789",
+      "status": "sent",
+      "external_id": "z-1",
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [
+      "WhatsApp 789"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  },
+  "done": [
+    "whatsapp:789"
+  ],
+  "retry": {
+    "ok": [
+      "WhatsApp 789"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}

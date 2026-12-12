@@ -1,0 +1,42 @@
+{
+  "calls": [
+    {
+      "call": "POST https://api.z-api.io/instances/i/token/t/send-image",
+      "body": {
+        "phone": "789",
+        "image": "https://cdn.store/fone.jpg",
+        "caption": "*MÚSICA SEM FIO O DIA INTEIRO*\n\nFone JBL Tune 520BT\n\nDe ~R$ 299,90~ por *R$ 199,90* na Shopee\nhttps://promo.example.workers.dev/go/whatsapp789-p7"
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 7,
+      "channel": "whatsapp",
+      "target": "789",
+      "status": "sent",
+      "external_id": "z-1",
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [
+      "WhatsApp 789"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  },
+  "done": [
+    "whatsapp:789"
+  ],
+  "retry": {
+    "ok": [
+      "WhatsApp 789"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}
