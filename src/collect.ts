@@ -146,7 +146,7 @@ export async function healTemplateCaptions(cfg: Config, db: Db, log: (msg: strin
   for (const post of await pendingTemplatePosts(db, limit)) {
     const caption = await generateCaption(cfg.ai, candidateFromPost(post), post.caption, { ...SEARCH_CAPTION, recent: await recentCaptions(db), postId: post.id });
     if (caption.model === "template") continue;
-    await updateCaption(db, post.id, caption.caption, caption.short, caption.model, caption.hashtag, caption.name);
+    await updateCaption(db, post.id, caption.caption, caption.short, caption.model, caption.hashtag, caption.name, caption.promptVersion);
     const fresh = await getPost(db, post.id);
     if (fresh?.status === "pending") await updatePreview(cfg, fresh, undefined, pendingKeyboard(fresh, cfg)).catch(() => {});
     log(`Preview #${post.id} got an AI text on retry (${caption.model})`);
@@ -384,6 +384,7 @@ export async function runCollect(
         hashtag: caption.hashtag,
         shortTitle: caption.name,
         aiModel: caption.model,
+        promptVersion: caption.promptVersion,
       });
       let shown: PostRow;
       try {

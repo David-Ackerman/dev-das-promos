@@ -154,13 +154,14 @@ export async function createPost(
     caption: string;
     captionShort: string;
     aiModel: string;
+    promptVersion?: string;
   },
 ): Promise<PostRow> {
   const rows = await db.query<{ id: number }>(
     `INSERT INTO posts (product_id, ref, price_cents, original_price_cents, discount_pct,
                         commission_rate, affiliate_url, caption, caption_short, ai_model, lowest_seen_cents, hashtag,
-                        price_from_admin, short_title)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+                        price_from_admin, short_title, prompt_version)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
     [
       input.productId,
       input.ref,
@@ -176,6 +177,7 @@ export async function createPost(
       input.hashtag ?? null,
       input.priceFromAdmin ?? false,
       input.shortTitle ?? null,
+      input.promptVersion ?? null,
     ],
   );
   return (await getPost(db, (rows[0] as { id: number }).id)) as PostRow;
@@ -206,6 +208,7 @@ export async function createCouponPost(
     caption: string;
     captionShort: string;
     aiModel: string;
+    promptVersion?: string;
   },
 ): Promise<PostRow> {
   const products = await db.query<{ id: number }>(
@@ -217,8 +220,8 @@ export async function createCouponPost(
   );
   const rows = await db.query<{ id: number }>(
     `INSERT INTO posts (product_id, ref, price_cents, discount_pct, affiliate_url, caption, caption_short, ai_model,
-                        price_from_admin, kind, coupon, valid_until)
-     VALUES ($1, $2, 0, $3, $4, $5, $6, $7, true, 'coupon', $8::text::jsonb, $9::timestamptz) RETURNING id`,
+                        price_from_admin, kind, coupon, valid_until, prompt_version)
+     VALUES ($1, $2, 0, $3, $4, $5, $6, $7, true, 'coupon', $8::text::jsonb, $9::timestamptz, $10) RETURNING id`,
     [
       (products[0] as { id: number }).id,
       input.ref,
@@ -229,6 +232,7 @@ export async function createCouponPost(
       input.aiModel,
       JSON.stringify(input.coupon),
       input.coupon.validUntil ?? null,
+      input.promptVersion ?? null,
     ],
   );
   return (await getPost(db, (rows[0] as { id: number }).id)) as PostRow;
@@ -380,14 +384,16 @@ export async function updateCaption(
   aiModel: string,
   hashtag?: string,
   shortTitle?: string,
+  promptVersion?: string,
 ): Promise<void> {
   // A new hashtag / short name replaces the old one; none (template, typed text) keeps it.
+  // The prompt version always belongs to the new text: none when the admin typed it.
   // Queued posts can still get a new text while they wait for their slot.
   await db.query(
     `UPDATE posts SET caption = $2, caption_short = $3, ai_model = $4, hashtag = COALESCE($5::text, hashtag),
-                      short_title = COALESCE($6::text, short_title)
+                      short_title = COALESCE($6::text, short_title), prompt_version = $7::text
      WHERE id = $1 AND status IN ('pending', 'queued')`,
-    [postId, caption, captionShort, aiModel, hashtag ?? null, shortTitle ?? null],
+    [postId, caption, captionShort, aiModel, hashtag ?? null, shortTitle ?? null, promptVersion ?? null],
   );
 }
 
@@ -933,6 +939,8 @@ export interface Stats {
   joins: { link_name: string; joins: number; leaves: number; stayed7: number; old7: number }[];
   /** AI models per task in the period. */
   ai: AiUsage[];
+  /** Clicks of the posts each prompt version wrote, newest version first. */
+  byPrompt: { version: string; posts: number; clicks: number }[];
 }
 
 export async function getStats(db: Db, days: number): Promise<Stats> {
@@ -965,6 +973,15 @@ export async function getStats(db: Db, days: number): Promise<Stats> {
      LEFT JOIN clicks c ON c.code = l.code AND NOT c.is_bot
      WHERE p.status IN ('published','partial') AND p.published_at > ${since}
      GROUP BY pr.marketplace ORDER BY clicks DESC`,
+    [days],
+  );
+  const byPrompt = await db.query<Stats["byPrompt"][number]>(
+    `SELECT p.prompt_version AS version, count(DISTINCT p.id)::int AS posts, count(c.id)::int AS clicks
+     FROM posts p
+     LEFT JOIN links l ON l.post_id = p.id
+     LEFT JOIN clicks c ON c.code = l.code AND NOT c.is_bot
+     WHERE p.status IN ('published','partial') AND p.prompt_version IS NOT NULL AND p.published_at > ${since}
+     GROUP BY p.prompt_version ORDER BY max(p.id) DESC LIMIT 8`,
     [days],
   );
   const topPosts = await db.query<Stats["topPosts"][number]>(
@@ -1006,6 +1023,7 @@ export async function getStats(db: Db, days: number): Promise<Stats> {
     siteViews,
     joins,
     ai: await aiUsage(db, days),
+    byPrompt,
     x: await xUsage(db),
     posts: posts ?? { published: 0, declined: 0, pending: 0 },
     byChannel,

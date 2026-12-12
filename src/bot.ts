@@ -142,7 +142,7 @@ export async function regenerateCaption(cfg: Config, db: Db, post: PostRow): Pro
     recent: (await recentCaptions(db)).filter((c) => c !== post.caption),
     postId: post.id,
   });
-  await updateCaption(db, post.id, caption.caption, caption.short, caption.model, caption.hashtag, caption.name);
+  await updateCaption(db, post.id, caption.caption, caption.short, caption.model, caption.hashtag, caption.name, caption.promptVersion);
   const fresh = (await getPost(db, post.id)) as PostRow;
   await updatePreview(cfg, fresh, undefined, pendingKeyboard(fresh, cfg));
   if (caption.error) await aiBusyFallback(cfg, caption.error);
@@ -208,6 +208,13 @@ export function formatStats(s: Awaited<ReturnType<typeof getStats>>, xBudgetUsd?
           (p, i) => `${i + 1}. ${escapeHtml(truncate(p.title, 50))} — ${p.clicks} cliques (${p.marketplace}, -${p.discount_pct}%)`,
         )
       : ["—"]),
+    ...(s.byPrompt.length
+      ? [
+          "",
+          "<b>Por versão do prompt</b>",
+          ...s.byPrompt.map((p) => `• ${escapeHtml(p.version)}: ${p.clicks} cliques em ${p.posts} posts (${(p.clicks / p.posts).toFixed(1)}/post)`),
+        ]
+      : []),
     ...(s.ai.length
       ? [
           "",
@@ -328,7 +335,7 @@ ${COUPON_HELP}`);
   const store = c.store ?? storeName(marketplace);
   const ref = randomCode(10);
   const caption = draft.caption
-    ? { caption: truncate(draft.caption, 600), short: truncate(draft.caption, 150), model: "manual", hashtag: undefined, error: undefined }
+    ? { caption: truncate(draft.caption, 600), short: truncate(draft.caption, 150), model: "manual", hashtag: undefined, promptVersion: undefined, error: undefined }
     : await generateCaption(
         cfg.ai,
         { marketplace, externalId: "", title: couponTitle(c, store), productUrl: draft.link, priceCents: 0, discountPct: 0, coupon: c },
@@ -344,6 +351,7 @@ ${COUPON_HELP}`);
     caption: caption.caption,
     captionShort: caption.short,
     aiModel: caption.model,
+    promptVersion: caption.promptVersion,
   });
   try {
     await sendPreview(cfg, db, post);
@@ -385,7 +393,7 @@ export async function postFromLink(cfg: Config, db: Db, chatId: string, messageI
   const productId = await upsertProduct(db, c);
   // Page read + AI must fit in the ~30s the Worker gets after answering Telegram.
   const caption = text
-    ? { caption: truncate(text, 600), short: truncate(text, 150), model: "manual", hashtag: undefined, error: undefined }
+    ? { caption: truncate(text, 600), short: truncate(text, 150), model: "manual", hashtag: undefined, promptVersion: undefined, error: undefined }
     : await generateCaption(cfg.ai, c, undefined, { budgetMs: 15_000, recent: await recentCaptions(db) });
   const post = await createPost(db, {
     productId,
@@ -399,6 +407,7 @@ export async function postFromLink(cfg: Config, db: Db, chatId: string, messageI
     hashtag: caption.hashtag,
     shortTitle: "name" in caption ? caption.name : undefined,
     aiModel: caption.model,
+    promptVersion: caption.promptVersion,
   });
   try {
     await sendPreview(cfg, db, post);

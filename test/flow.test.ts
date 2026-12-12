@@ -100,6 +100,8 @@ describe("full flow", { skip: !hasDb && "no test database" }, () => {
       const [big, mid] = posts as [(typeof posts)[0], (typeof posts)[0]];
       assert.equal(big.status, "pending");
       assert.equal(big.affiliate_url, `https://s.shopee.com.br/${big.ref}`, "Shopee sub-id = post ref");
+      const promptVersion = async () => (await db.query<{ v: string | null }>(`SELECT prompt_version AS v FROM posts WHERE id = $1`, [big.id]))[0]!.v;
+      assert.match((await promptVersion()) ?? "", /^caption@/, "which prompt wrote the line");
 
       // Running again must not suggest the same products (cooldown).
       const again = await runCollect(cfg, db, { fetchShopee: async () => shopeeOffers(), log: () => {} });
@@ -129,6 +131,7 @@ describe("full flow", { skip: !hasDb && "no test database" }, () => {
       await hook({ update_id: 3, message: { message_id: 5, chat: { id: 111, type: "private" }, from: { id: 111 }, text: "Texto meu, feito à mão", reply_to_message: { message_id: Number(preview.preview_message_id) } } });
       await flush();
       assert.equal((await db.query<{ caption: string }>(`SELECT caption FROM posts WHERE id=$1`, [big.id]))[0]!.caption, "Texto meu, feito à mão");
+      assert.equal(await promptVersion(), null, "a typed line has no prompt");
 
       // 4. Approve (tapped twice -> published once)
       const before = f.calls.length;

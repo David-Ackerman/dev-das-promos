@@ -29,6 +29,10 @@ up to date when you add a route, cron, workflow, table or provider).
   back. Never DROP/TRUNCATE/DELETE (enforced by `test/unit.test.ts`).
 - Money is integer cents.
 - The AI never writes prices or links; `src/render.ts` adds them.
+- Every chat-model call is a task in `src/ai/tasks.ts` run with `runTask`. Prompts are in
+  `src/ai/prompts/`; bump `version` when the text changes. Everything in `src/ai/` must run in the Worker.
+- `test/fixtures/golden/` pins what each channel and model is sent. If a change there is
+  intended, rewrite it with `UPDATE_GOLDEN=1 npm test` and read the diff.
 - Links the admin sends (`src/manual.ts`) are stored as `affiliate_url`
   byte for byte: never rewrite them, or the affiliate tag can be lost. The two
   exceptions carry no affiliate tracking at all: an Amazon link without the

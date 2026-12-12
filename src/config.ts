@@ -1,4 +1,5 @@
 import type { AiTracker } from "./ai/client.ts";
+import { parseTaskOverrides, type TaskOverrides } from "./ai/overrides.ts";
 import type { AmazonScrapeConfig } from "./providers/amazon-scrape.ts";
 import { DEFAULT_TOPICS, type QualityRules } from "./quality.ts";
 import { parsePostingHours, type QueueSettings } from "./schedule.ts";
@@ -147,6 +148,8 @@ export interface AiConfig {
   providers: Record<string, AiProvider>;
   /** Who the group is for (NICHE): only the public page uses it; captions are about the product. */
   niche?: string;
+  /** Models and parameters changed per AI task (AI_TASKS). */
+  tasks?: TaskOverrides;
   /** Where AI calls are measured (src/ai/track.ts); not a setting. */
   tracker?: AiTracker;
 }
@@ -167,7 +170,13 @@ export function loadAiConfig(env: Env): AiConfig {
       cerebras: { baseUrl: "https://api.cerebras.ai/v1", apiKey: key("CEREBRAS_API_KEY") },
     },
     niche: key("NICHE"),
+    tasks: parseTaskOverrides(env.AI_TASKS),
   };
+}
+
+/** Gemini's free tier reads images well; without a Gemini key, the first AI_MODEL entry is tried. */
+export function loadImageCheckModel(env: Env): string | undefined {
+  return env.IMAGE_CHECK_MODEL?.trim() || (env.GEMINI_API_KEY?.trim() ? "gemini:gemini-flash-latest" : list(env.AI_MODEL || env.OPENROUTER_MODEL)[0]);
 }
 
 export function list(value: string | undefined): string[] {
@@ -280,10 +289,7 @@ export function loadConfig(env: Env): Config {
     indexNowKey: /^[A-Za-z0-9-]{8,128}$/.test(env.INDEXNOW_KEY?.trim() ?? "") ? env.INDEXNOW_KEY!.trim() : undefined,
     images: {
       model: env.IMAGE_MODEL?.trim() || undefined,
-      // Gemini's free tier reads images well; without a Gemini key, the first AI_MODEL entry is tried.
-      checkModel:
-        env.IMAGE_CHECK_MODEL?.trim() ||
-        (env.GEMINI_API_KEY?.trim() ? "gemini:gemini-flash-latest" : list(env.AI_MODEL || env.OPENROUTER_MODEL)[0]),
+      checkModel: loadImageCheckModel(env),
       dailyLimit: Math.max(0, int(env.IMAGE_DAILY_LIMIT, 20)),
       paidMonthlyUsd: Math.max(0, num(env.IMAGE_PAID_MONTHLY_USD, 5)),
       paidCostUsd: Math.max(0, num(env.IMAGE_PAID_COST_USD, 0.034)),

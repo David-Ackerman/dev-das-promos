@@ -1,4 +1,9 @@
-import { chat } from "./ai/client.ts";
+import * as cloudflare from "./ai/images/cloudflare.ts";
+import * as gemini from "./ai/images/gemini.ts";
+import * as openrouter from "./ai/images/openrouter.ts";
+import { scenePrompt } from "./ai/prompts/scene.ts";
+import { PHOTO_CHECK, runTask } from "./ai/tasks.ts";
+import type { PhotoCheck } from "./ai/text.ts";
 import type { AiConfig, ImageConfig } from "./config.ts";
 import { bestImageUrl } from "./publishers/x.ts";
 import type { UploadedImage } from "./telegram.ts";
@@ -21,12 +26,9 @@ import { errorMessage, truncate } from "./util.ts";
  *    channel's branded background. A white background never goes out.
  */
 
-export interface PhotoCheck {
-  whiteBackground: boolean;
-  tooMuchText: boolean;
-  /** Where the product is used, in English, e.g. "modern kitchen countertop". */
-  scene: string;
-}
+export { fromBase64, toBase64 } from "./ai/base64.ts";
+export { parsePhotoCheck, type PhotoCheck } from "./ai/text.ts";
+export { scenePrompt };
 
 export type ImageDecision =
   | { kind: "store"; note?: string }
@@ -45,19 +47,6 @@ export interface ImageTools {
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 7 * 1024 * 1024;
 
-export function toBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
-export function fromBase64(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
 /** The store photo, biggest variant first. */
 export async function downloadPhoto(url: string): Promise<UploadedImage | undefined> {
   const tries = [...new Set([bestImageUrl(url), url])];
@@ -71,141 +60,11 @@ export async function downloadPhoto(url: string): Promise<UploadedImage | undefi
   return undefined;
 }
 
-const CHECK_PROMPT = `You review the product photo of an online deal before it is posted.
-Answer ONLY with JSON: {"white_background": boolean, "too_much_text": boolean, "scene": string}
-- "white_background": true if the product sits on a plain white / very light solid studio background (typical marketplace photo).
-- "too_much_text": true if big text, banners, badges, prices, stickers or an infographic/collage cover a noticeable part of the image (a small brand logo on the product itself does not count).
-- "scene": a short English description of the realistic place where this product is typically used, e.g. "modern kitchen countertop", "home office desk", "gamer desk setup with RGB lights", "living room sofa", "bathroom sink", "city street".`;
-
-export function parsePhotoCheck(raw: string): PhotoCheck {
-  const json = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").match(/\{[\s\S]*\}/)?.[0];
-  if (!json) throw new Error("vision model did not return JSON");
-  const obj = JSON.parse(json) as Record<string, unknown>;
-  const yes = (v: unknown) => v === true || v === "true";
-  const scene = typeof obj.scene === "string" ? obj.scene.trim() : "";
-  return {
-    whiteBackground: yes(obj.white_background),
-    tooMuchText: yes(obj.too_much_text),
-    scene: truncate(scene.replace(/["\n]/g, " "), 120),
-  };
-}
-
-/** Asks a vision model (OpenAI-compatible chat with an image) what the photo looks like. Throws when it can't tell. */
+/** Asks a vision model what the photo looks like. Throws when it can't tell. */
 export async function checkPhoto(ai: AiConfig, model: string, photo: UploadedImage, title: string): Promise<PhotoCheck> {
-  const result = await chat(ai, {
-    task: "photo-check",
-    models: [model],
-    system: CHECK_PROMPT,
-    user: [
-      { type: "text", text: `Product: ${title}` },
-      { type: "image", mime: photo.mime, base64: toBase64(photo.bytes) },
-    ],
-    temperature: 0,
-    maxTokens: 800,
-    budgetMs: 45_000,
-    perModelMs: 45_000,
-    busyRetries: [],
-    parse: (text, source) => (source === "content" ? parsePhotoCheck(text) : undefined),
-  });
-  if (!result.ok) throw new Error(result.errors.join(" | "));
+  const result = await runTask(ai, PHOTO_CHECK, { photo, title }, { where: "jobs", models: [model] });
+  if (!result.ok) throw new Error(result.error);
   return result.out;
-}
-
-export function scenePrompt(title: string, scene: string): string {
-  return [
-    `Product: ${title}.`,
-    "Create a photorealistic lifestyle product photo using the EXACT product from the attached image:",
-    "keep its shape, colors, materials, logo and every detail identical; do not redesign, recolor or replace it.",
-    `Place it naturally in this setting: ${scene || "the realistic place where this product is typically used"}.`,
-    "The scene must fill the whole frame edge to edge (no white or plain studio background, no borders).",
-    "The product is the clear hero: large, in focus, centered or on the rule of thirds, realistic scale.",
-    "Soft natural light, shallow depth of field, high-end advertising look, square 1:1.",
-    "Remove any text, banners, badges, prices, stickers or watermarks from the original photo.",
-    "Do NOT add any text, letters, numbers, logos or people's faces.",
-  ].join(" ");
-}
-
-interface InlineData {
-  mimeType?: string;
-  mime_type?: string;
-  data?: string;
-}
-
-/** Google's Gemini API (generateContent with an image in and an image out). Needs GEMINI_API_KEY with billing. */
-async function geminiImage(apiKey: string, model: string, photo: UploadedImage, prompt: string): Promise<UploadedImage> {
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: photo.mime, data: toBase64(photo.bytes) } }] }],
-      generationConfig: { responseModalities: ["IMAGE", "TEXT"], imageConfig: { aspectRatio: "1:1" } },
-    }),
-    signal: AbortSignal.timeout(120_000),
-  });
-  const body = (await res.json().catch(() => ({}))) as {
-    candidates?: { content?: { parts?: { inlineData?: InlineData; inline_data?: InlineData; text?: string }[] }; finishReason?: string }[];
-    promptFeedback?: { blockReason?: string };
-    error?: { message?: string };
-  };
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${body.error?.message ?? ""}`.trim());
-  const parts = body.candidates?.[0]?.content?.parts ?? [];
-  const data = parts.map((p) => p.inlineData ?? p.inline_data).find((d) => d?.data);
-  if (!data?.data) {
-    const why = body.promptFeedback?.blockReason ?? body.candidates?.[0]?.finishReason ?? parts.find((p) => p.text)?.text ?? "no image";
-    throw new Error(`no image in reply (${truncate(String(why), 80)})`);
-  }
-  return { bytes: fromBase64(data.data), mime: data.mimeType ?? data.mime_type ?? "image/png" };
-}
-
-/** OpenRouter image models (chat completions with modalities ["image","text"]). */
-async function openRouterImage(baseUrl: string, apiKey: string, model: string, photo: UploadedImage, prompt: string): Promise<UploadedImage> {
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}`, "X-Title": "das-promos" },
-    body: JSON.stringify({
-      model,
-      modalities: ["image", "text"],
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: prompt },
-            { type: "image_url", image_url: { url: `data:${photo.mime};base64,${toBase64(photo.bytes)}` } },
-          ],
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(120_000),
-  });
-  const body = (await res.json().catch(() => ({}))) as {
-    choices?: { message?: { images?: { image_url?: { url?: string } }[] } }[];
-    error?: { message?: string };
-  };
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${body.error?.message ?? ""}`.trim());
-  const url = body.choices?.[0]?.message?.images?.[0]?.image_url?.url ?? "";
-  const m = url.match(/^data:([^;]+);base64,(.+)$/);
-  if (!m) throw new Error("no image in reply");
-  return { bytes: fromBase64(m[2] as string), mime: m[1] as string };
-}
-
-/** Cloudflare Workers AI, FLUX.2: the reference photo goes in as multipart (under 512x512). */
-async function cloudflareImage(cf: { accountId: string; token: string }, model: string, photo: UploadedImage, prompt: string): Promise<UploadedImage> {
-  const form = new FormData();
-  form.append("prompt", prompt);
-  form.append("input_image_0", new Blob([photo.bytes as Uint8Array<ArrayBuffer>], { type: photo.mime }), "product.jpg");
-  form.append("width", "1024");
-  form.append("height", "1024");
-  const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${cf.accountId}/ai/run/${model}`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${cf.token}` },
-    body: form,
-    signal: AbortSignal.timeout(120_000),
-  });
-  const body = (await res.json().catch(() => ({}))) as { result?: { image?: string }; image?: string; errors?: { message?: string }[] };
-  const data = body.result?.image ?? body.image;
-  if (!res.ok || !data) throw new Error(`HTTP ${res.status} ${body.errors?.[0]?.message ?? "no image"}`.trim());
-  const bytes = fromBase64(data);
-  return { bytes, mime: bytes[0] === 0x89 ? "image/png" : "image/jpeg" };
 }
 
 /** Money one image of this model costs: Cloudflare's daily allowance and ":free" models cost nothing. */
@@ -227,17 +86,17 @@ export async function generateScene(ai: AiConfig, cfg: ImageConfig, model: strin
     if (provider === "cloudflare") {
       if (!cfg.cloudflare) throw new Error("CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_AI_TOKEN are not set");
       if (!tools) throw new Error("only runs in the GitHub jobs");
-      return await cloudflareImage(cfg.cloudflare, name, await tools.shrink(photo, 511), prompt);
+      return await cloudflare.generate(cfg.cloudflare, name, await tools.shrink(photo, 511), prompt);
     }
     if (provider === "gemini") {
       const key = cfg.geminiKey ?? ai.providers.gemini?.apiKey;
       if (!key) throw new Error("GEMINI_API_KEY is not set");
-      return await geminiImage(key, name, photo, prompt);
+      return await gemini.generate(key, name, photo, prompt);
     }
     if (provider === "openrouter") {
       const p = ai.providers.openrouter;
       if (!p?.apiKey) throw new Error("OPENROUTER_API_KEY is not set");
-      return await openRouterImage(p.baseUrl, p.apiKey, name, photo, prompt);
+      return await openrouter.generate(p.baseUrl, p.apiKey, name, photo, prompt);
     }
     throw new Error('IMAGE_MODEL entries start with "cloudflare:", "gemini:" or "openrouter:"');
   } catch (error) {
@@ -314,8 +173,10 @@ export async function decideImage(
   if (pixels?.blank) return { kind: "unusable", note: "a foto da loja está em branco" };
 
   let check: PhotoCheck | undefined;
-  if (cfg.checkModel) {
-    check = await checkPhoto(ai, cfg.checkModel, photo, product.title).catch((error) => {
+  const checkTask = ai.tasks?.["photo-check"];
+  const checkModel = cfg.checkModel ?? checkTask?.models?.[0];
+  if (checkModel && !checkTask?.off) {
+    check = await checkPhoto(ai, checkModel, photo, product.title).catch((error) => {
       log(`photo check failed: ${errorMessage(error)}`);
       return undefined;
     });
