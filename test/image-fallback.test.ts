@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import sharp from "sharp";
 import { decideImage, type ImageDeps, toBase64 } from "../src/images.ts";
-import { imageTools } from "../src/jobs/image-tools.ts";
+import type { Segment } from "../src/jobs/cutout.ts";
+import { createImageTools } from "../src/jobs/image-tools.ts";
 import { mlBatchMessage, sendMlBatch } from "../src/mlbatch.ts";
 import { fetchMercadoLivreBestSellers } from "../src/providers/mercadolivre.ts";
 import { limitedCategory } from "../src/quality.ts";
@@ -23,6 +24,14 @@ async function picture(background: string, product = "#202020"): Promise<Uint8Ar
       .toBuffer(),
   );
 }
+/** Stands in for the cut-out model: `alpha` inside the 300×300 box, nothing outside. */
+const boxMask = (alpha: (x: number, y: number) => number): Segment => async (_rgb, width, height) =>
+  Uint8Array.from({ length: width * height }, (_, p) => {
+    const [x, y] = [p % width, Math.floor(p / width)];
+    return x >= 150 && x < 450 && y >= 150 && y < 450 ? alpha(x, y) : 0;
+  });
+const imageTools = createImageTools(boxMask(() => 255));
+const isCard = async (bytes: Uint8Array) => (await pixel(bytes, 100, 540)).every((v) => v > 240);
 const pixel = async (bytes: Uint8Array, x: number, y: number) => [...(await sharp(bytes).extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer())];
 
 const env = {
@@ -33,7 +42,10 @@ const env = {
   GEMINI_API_KEY: "g-key",
   GEMINI_IMAGE_API_KEY: "g-paid",
 };
-const product = { title: "Teclado Mecânico", imageUrl: "https://cdn.store/t.png", marketplace: "shopee" };
+const product = {
+  title: "Teclado Mecânico", imageUrl: "https://cdn.store/t.png", marketplace: "shopee",
+  offer: { marketplace: "shopee", priceCents: 15000, originalPriceCents: 30000, discountPct: 50 },
+};
 /** Pads the file past downloadPhoto's minimum size (PNG readers ignore what follows the end). */
 const padded = (bytes: Uint8Array) => {
   const out = new Uint8Array(bytes.length + 3000);
@@ -53,17 +65,75 @@ describe("pixel work", () => {
     assert.equal((await imageTools.analyze({ bytes: await picture("#ffffff", "#ffffff"), mime: "image/png" })).blank, true);
   });
   it("cuts the product out onto the branded background, keeping its colour", async () => {
-    const out = await imageTools.brand({ bytes: await picture("#ffffff"), mime: "image/png" });
+    const { image: out } = await imageTools.brand({ bytes: await picture("#ffffff"), mime: "image/png" });
     assert.equal(out.mime, "image/jpeg");
     const [r, g, b] = await pixel(out.bytes, 20, 20);
     assert.ok(b! > r! && r! < 90, `corner is the dark blue brand colour, got ${r},${g},${b}`);
     assert.ok((await pixel(out.bytes, 540, 540)).every((v) => Math.abs(v - 32) < 8), "product untouched");
     assert.equal((await imageTools.analyze(out)).whiteBackground, false);
   });
-  it("puts a white product on a card instead of cutting holes in it", async () => {
-    const out = await imageTools.brand({ bytes: await picture("#ffffff", "#f8f8f8"), mime: "image/png" });
-    assert.ok((await pixel(out.bytes, 200, 200)).every((v) => v > 240), "white card");
-    assert.ok((await pixel(out.bytes, 20, 20))[2]! < 150, "brand colour around it");
+  it("keeps a white product whole, with no white left around it", async () => {
+    const { image: out } = await imageTools.brand({ bytes: await picture("#ffffff", "#f8f8f8"), mime: "image/png" });
+    for (const [x, y] of [[180, 230], [540, 540], [900, 950]] as const) assert.ok((await pixel(out.bytes, x, y)).every((v) => v > 235), `product at ${x},${y}`);
+    assert.equal(await isCard(out.bytes), false);
+  });
+  it("uses the white card when the model fails or its mask looks wrong", async () => {
+    const masks: Record<string, Segment> = {
+      "no model": async () => Promise.reject(new Error("offline")),
+      "nothing found": boxMask(() => 0),
+      "half of a dark product missing": boxMask((x) => (x < 300 ? 255 : 0)),
+      "blurry": boxMask((x) => (x < 300 ? 255 : 140)),
+    };
+    for (const [name, mask] of Object.entries(masks)) {
+      const { image: out } = await createImageTools(mask).brand({ bytes: await picture("#ffffff"), mime: "image/png" });
+      assert.ok(await isCard(out.bytes), name);
+      assert.ok((await pixel(out.bytes, 20, 20))[2]! < 150, "brand colour around it");
+    }
+  });
+  it("uses the white card when the front of a light product is missing", async () => {
+    const frame = boxMask((x, y) => (x < 190 || x >= 410 || y < 190 ? 255 : 0));
+    const photo = { bytes: await picture("#ffffff", "#e5e5e5"), mime: "image/png" };
+    assert.ok(await isCard((await createImageTools(frame).brand(photo)).image.bytes));
+    assert.equal(await isCard((await imageTools.brand(photo)).image.bytes), false, "the whole product is fine");
+  });
+  it("shows the offer, and makes the same picture without it", async () => {
+    const photo = { bytes: await picture("#ffffff"), mime: "image/png" };
+    const offer = { marketplace: "shopee", priceCents: 19990, originalPriceCents: 39980, discountPct: 50 };
+    const { image, plain } = await imageTools.brand(photo, offer);
+    const orange = async (bytes: Uint8Array, left: number, top: number, width: number, height: number) => {
+      const raw = await sharp(bytes).extract({ left, top, width, height }).raw().toBuffer();
+      let n = 0;
+      for (let i = 0; i < raw.length; i += 3) if (raw[i]! > 220 && raw[i + 1]! > 130 && raw[i + 1]! < 200 && raw[i + 2]! < 90) n++;
+      return n / (width * height);
+    };
+    const price = [80, 880, 500, 100] as const;
+    const tag = [800, 70, 220, 90] as const;
+    assert.ok((await orange(image.bytes, ...price)) > 0.1, "price");
+    assert.ok((await orange(image.bytes, ...tag)) > 0.3, "discount tag");
+    assert.equal(await orange(plain!.bytes, ...price), 0, "no price");
+    assert.equal(await orange(plain!.bytes, ...tag), 0, "no tag");
+    const full = await imageTools.brand(photo, { ...offer, originalPriceCents: null, discountPct: 0 });
+    assert.equal(await orange(full.image.bytes, ...tag), 0, "no discount, no tag");
+    assert.equal((await imageTools.brand(photo)).plain, undefined);
+  });
+  it("puts the offer below an AI scene, never over it", async () => {
+    const offer = { marketplace: "mercadolivre", priceCents: 1299990, originalPriceCents: 1599990, discountPct: 19 };
+    const scene = { bytes: await picture("#704020", "#101010"), mime: "image/png" };
+    const { image, plain } = await imageTools.frame(scene, offer);
+    const untouched = await sharp(scene.bytes).resize(1080, 1080).removeAlpha().raw().toBuffer();
+    for (const { bytes } of [image, plain!]) {
+      const { width, height } = await sharp(bytes).metadata();
+      assert.ok(width === 1080 && height! > 1080, `${width}x${height}`);
+      const shown = await sharp(bytes).extract({ left: 0, top: 0, width: 1080, height: 1072 }).raw().toBuffer();
+      let off = 0;
+      for (let i = 0; i < shown.length; i++) if (Math.abs(shown[i]! - untouched[i]!) > 40) off++;
+      assert.ok(off / shown.length < 0.001, "the scene is whole");
+    }
+    assert.notDeepEqual(image.bytes, plain!.bytes);
+  });
+  it("doesn't cut a photo that isn't on white", async () => {
+    const never: Segment = async () => assert.fail("the model was asked");
+    assert.ok((await createImageTools(never).brand({ bytes: await picture("#305080"), mime: "image/png" })).image.bytes.length);
   });
 });
 
@@ -84,6 +154,7 @@ describe("image fallback chain", () => {
     const image = toBase64(await scene());
     const { decision, f, d } = await run([["api.cloudflare.com", () => ({ success: true, result: { image } })]]);
     assert.equal(decision.kind, "generated");
+    assert.equal(decision.kind === "generated" && decision.priced?.priceCents, 15000, "logo and price added");
     assert.equal(f.to("generateContent").length, 0, "nothing paid");
     const call = f.to("api.cloudflare.com")[0]!;
     assert.match(call.url, /accounts\/acc\/ai\/run\/@cf\/black-forest-labs\/flux-2-klein-4b$/);

@@ -333,7 +333,7 @@ export async function runCollect(
         decideImage(
           cfg.ai,
           cfg.images,
-          { title: c.title, imageUrl: c.imageUrl, marketplace: c.marketplace },
+          { title: c.title, imageUrl: c.imageUrl, marketplace: c.marketplace, offer: c },
           {
             generatedToday: () => (opts.dryRun ? Promise.resolve(0) : generatedImagesToday(db)),
             paidThisMonth: () => paidImageSpendThisMonth(db),

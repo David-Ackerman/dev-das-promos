@@ -25,7 +25,7 @@ import { isValidCode, sha256Hex, titleKeywords } from "./util.ts";
  *   GET  /wa/:code          opens WhatsApp with the post text ready to send
  *   GET  /x/:code           page to copy the X post or open it in the X app
  *   GET  /wr/:id            opens WhatsApp with the weekly roundup ready to send
- *   GET  /img/:id.jpg       a post's own photo (AI scene), streamed from Telegram
+ *   GET  /img/:id.jpg       a post's own photo (AI scene), streamed from Telegram (:id-plain.jpg = without the price)
  *   POST /telegram/webhook  your bot's buttons and commands
  *   GET  /health
  * Plus crons (wrangler.toml): QUEUE_CRON publishes queued posts when their time
@@ -136,10 +136,10 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
         });
       }
 
-      const img = path.match(/^\/img\/(\d{1,9})(?:\.jpg)?$/);
+      const img = path.match(/^\/img\/(\d{1,9})(-plain)?(?:\.jpg)?$/);
       if (img && (request.method === "GET" || request.method === "HEAD")) {
         const { db, cfg } = getDeps(env);
-        const fileId = await postImageFileId(db, Number(img[1]));
+        const fileId = await postImageFileId(db, Number(img[1]), Boolean(img[2]));
         if (!fileId) return new Response("Not found", { status: 404 });
         // The download URL carries the bot token: fetched here, never sent to the client.
         const file = await fetch(await telegramFileUrl(cfg.telegram.botToken, fileId));

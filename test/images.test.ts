@@ -9,7 +9,9 @@ import { createNodeDb } from "../src/db-node.ts";
 import { createHandler } from "../src/http.ts";
 import { decideImage, fromBase64, parsePhotoCheck, scenePrompt, toBase64 } from "../src/images.ts";
 import { migrate } from "../src/migrate.ts";
-import type { Candidate } from "../src/types.ts";
+import { sendPreview } from "../src/preview.ts";
+import { postImageFileId, setPostImage } from "../src/repo.ts";
+import type { Candidate, PostRow } from "../src/types.ts";
 import { type Call, mockFetch, testConfig } from "./helpers.ts";
 
 const JPEG = new Uint8Array(5000).fill(7);
@@ -135,6 +137,44 @@ const hasDb = await (async () => {
   }
 })();
 
+describe("picture with the price on it", () => {
+  const image = {
+    kind: "generated" as const, model: "branded", note: "n",
+    image: { bytes: JPEG, mime: "image/jpeg" },
+    priced: { priceCents: 15000, plain: { bytes: GENERATED, mime: "image/jpeg" } },
+  };
+  const post = {
+    id: 7, kind: "deal", status: "pending", marketplace: "shopee", title: "Mouse", caption: "c", price_cents: 15000,
+    original_price_cents: 30000, discount_pct: 50, lowest_seen_cents: null, affiliate_url: "https://s.shopee.com.br/x",
+  } as PostRow;
+  /** What's saved: [file shown, price on it, file without the price]. */
+  const run = async (edit: () => unknown) => {
+    const f = mockFetch([
+      ["editMessageMedia", edit],
+      ["sendPhoto", () => ({ ok: true, result: { message_id: 5, photo: [{ file_id: "plain", width: 1080 }] } })],
+    ]);
+    const saved: unknown[][] = [];
+    const db = {
+      query: async <T>(sql: string, params: unknown[] = []) => {
+        if (/image_price_cents = /.test(sql)) saved.push(params);
+        return [] as T[];
+      },
+    };
+    try {
+      await sendPreview(testConfig(), db, post, image);
+      return [saved[0]![2], saved[0]![5], saved[0]![6]];
+    } finally {
+      f.restore();
+    }
+  };
+  it("keeps both versions, so a new price never goes out with the old one drawn on it", async () => {
+    assert.deepEqual(await run(() => ({ ok: true, result: { message_id: 5, photo: [{ file_id: "priced", width: 1080 }] } })), ["priced", 15000, "plain"]);
+  });
+  it("uses the one without the price when the second upload fails", async () => {
+    assert.deepEqual(await run(() => new Response('{"ok":false}', { status: 400 })), ["plain", null, null]);
+  });
+});
+
 describe("AI photo end to end", { skip: !hasDb && "no test database" }, () => {
   const db = createNodeDb(DB_URL);
   const waits: Promise<unknown>[] = [];
@@ -185,6 +225,14 @@ describe("AI photo end to end", { skip: !hasDb && "no test database" }, () => {
       assert.equal(post!.image_source, "generated");
       assert.match(post!.image_file_id, /^big-/);
       assert.equal(post!.image_url, `${cfg.publicBaseUrl}/img/${post!.id}.jpg`);
+
+      // A price drawn on the picture that's no longer the post's: the version without it is served.
+      for (const [drawn, file] of [[15000, "with"], [14000, "without"]] as const) {
+        await setPostImage(db, post!.id, { url: post!.image_url, fileId: "with", source: "generated", priced: { priceCents: drawn, plainFileId: "without" } });
+        assert.equal(await postImageFileId(db, post!.id), file);
+        assert.equal(await postImageFileId(db, post!.id, true), "without");
+      }
+      await setPostImage(db, post!.id, { url: post!.image_url, fileId: post!.image_file_id, source: "generated" });
 
       // /img streams the photo from Telegram without exposing the token
       const handler = createHandler(() => ({ cfg, db }));

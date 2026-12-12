@@ -6,7 +6,7 @@ import { trackAiCalls } from "../ai/track.ts";
 import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
 import { decideImage } from "../images.ts";
-import { postImageUrl, swapPreviewPhoto } from "../preview.ts";
+import { postImageUrl, swapPreviewImage } from "../preview.ts";
 import { generatedImagesToday, getPost, paidImageSpendThisMonth, recordImageUsage, setPostImage } from "../repo.ts";
 import { sendText } from "../telegram.ts";
 import { imageTools } from "./image-tools.ts";
@@ -34,7 +34,16 @@ try {
     const decision = await decideImage(
       cfg.ai,
       cfg.images,
-      { title: post.title, imageUrl: post.store_image_url ?? post.image_url, marketplace: post.marketplace },
+      {
+        title: post.title,
+        imageUrl: post.store_image_url ?? post.image_url,
+        marketplace: post.marketplace,
+        // A coupon has no price of its own.
+        offer:
+          post.kind === "deal"
+            ? { marketplace: post.marketplace, priceCents: post.price_cents, originalPriceCents: post.original_price_cents, discountPct: post.discount_pct }
+            : undefined,
+      },
       {
         generatedToday: () => generatedImagesToday(db),
         paidThisMonth: () => paidImageSpendThisMonth(db),
@@ -46,9 +55,8 @@ try {
     );
     if (decision.kind === "generated") {
       const updated: PostRow = { ...post, image_source: "generated", image_note: decision.note, image_url: postImageUrl(cfg, post.id) };
-      const fileId = await swapPreviewPhoto(cfg, db, updated, decision.image);
-      if (!fileId) throw new Error("Telegram didn't return the photo");
-      await setPostImage(db, post.id, { url: postImageUrl(cfg, post.id), fileId, source: "generated", note: decision.note });
+      const files = await swapPreviewImage(cfg, db, updated, decision);
+      await setPostImage(db, post.id, { url: postImageUrl(cfg, post.id), ...files, source: "generated", note: decision.note });
       console.log(`#${post.id}: new image (${decision.model})`);
     } else if (decision.note) {
       // Keep an AI scene the post already has; otherwise just record why the store photo stayed.

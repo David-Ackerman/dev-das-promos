@@ -54,7 +54,12 @@ up to date when you add a route, cron, workflow, table or provider).
   model must keep the product identical and add no text (`src/images.ts`). A
   white-background photo never goes out from the jobs: the last fallback is the
   branded background (`src/jobs/image-tools.ts`, uses `sharp`, never import it
-  from Worker code). Mercado Livre is read only through its official API.
+  from Worker code). The product is cut out by a model (`src/jobs/cutout.ts`),
+  never by colour: white products lose pieces. In doubt, use the white card.
+  Our pictures show the price (`src/jobs/brand-art.ts`; AI scenes in a strip below,
+  never over the scene), so each is kept twice, with and without:
+  `postImageFileId` serves the one without when the price changed.
+  Mercado Livre is read only through its official API.
 - Coupons (`/cupom`, `src/coupon.ts`) are posts with `kind = 'coupon'`,
   `price_cents = 0` and their details in `posts.coupon` (jsonb). Product-only
   queries (site cards, deal pages, sitemap, roundup, price re-checks) must
