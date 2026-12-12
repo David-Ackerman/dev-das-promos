@@ -469,12 +469,12 @@ export async function markDealEnded(db: Db, postId: number, note: string): Promi
   return rows.length > 0;
 }
 
-/** Telegram messages a post was delivered as (group chat id + message id). */
-export async function sentTelegramMessages(db: Db, postId: number): Promise<{ target: string; message_id: string }[]> {
+/** The messages a post was delivered as on one channel (target + the channel's message id). */
+export async function sentMessages(db: Db, postId: number, channel: Channel): Promise<{ target: string; message_id: string }[]> {
   return db.query<{ target: string; message_id: string }>(
     `SELECT DISTINCT target, external_id AS message_id FROM publications
-     WHERE post_id = $1 AND channel = 'telegram' AND status = 'sent' AND external_id IS NOT NULL`,
-    [postId],
+     WHERE post_id = $1 AND channel = $2 AND status = 'sent' AND external_id IS NOT NULL`,
+    [postId, channel],
   );
 }
 

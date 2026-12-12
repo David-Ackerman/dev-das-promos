@@ -31,6 +31,9 @@ up to date when you add a route, cron, workflow, table or provider).
 - The AI never writes prices or links; `src/render.ts` adds them.
 - Every chat-model call is a task in `src/ai/tasks.ts` run with `runTask`. Prompts are in
   `src/ai/prompts/`; bump `version` when the text changes. Everything in `src/ai/` must run in the Worker.
+- Channels are adapters in `src/channels/` (interface in `types.ts`): publishing code loops over
+  `CHANNELS` and asks what one can do, never which one it is. Adapters never change a post's status,
+  and a channel's `key` is never renamed (retries skip by `key:target`).
 - `test/fixtures/golden/` pins what each channel and model is sent. If a change there is
   intended, rewrite it with `UPDATE_GOLDEN=1 npm test` and read the diff.
 - Links the admin sends (`src/manual.ts`) are stored as `affiliate_url`

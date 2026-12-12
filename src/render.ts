@@ -1,5 +1,5 @@
 import { discountLabel, howToUse, limitsLine, validityLabel } from "./coupon.ts";
-import type { Channel, Coupon, Marketplace } from "./types.ts";
+import type { Coupon, Marketplace } from "./types.ts";
 import { brl, escapeHtml, truncate } from "./util.ts";
 
 export interface RenderInput {
@@ -96,6 +96,11 @@ export function productName(p: Pick<RenderInput, "title" | "shortTitle">, max = 
 
 export function storeName(marketplace: Marketplace): string {
   return STORE[marketplace] ?? marketplace.charAt(0).toUpperCase() + marketplace.slice(1);
+}
+
+/** The tracked address of a link code. */
+export function goUrl(cfg: { publicBaseUrl: string }, code: string): string {
+  return `${cfg.publicBaseUrl}/go/${code}`;
 }
 
 /** The call line on top of a post, in capitals like the big promo channels do. */
@@ -209,10 +214,4 @@ function renderXPlain(p: RenderInput, linkOrNote: string): string {
     text = build(40, truncate(p.captionShort, Math.max(20, p.captionShort.length - overflow - 1)));
   }
   return text;
-}
-
-export function render(channel: Channel, p: RenderInput, xLinkOrNote?: string): string {
-  if (channel === "telegram") return renderTelegram(p);
-  if (channel === "whatsapp") return renderWhatsApp(p);
-  return renderX(p, xLinkOrNote ?? p.link);
 }

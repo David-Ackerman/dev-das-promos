@@ -1,14 +1,14 @@
+import { CHANNELS } from "./channels/index.ts";
+import type { SendContext } from "./channels/types.ts";
 import type { Config } from "./config.ts";
 import { isExpired } from "./coupon.ts";
 import { pingIndexNow } from "./seo.ts";
 import { dealUrl } from "./site.ts";
 import type { Db } from "./db.ts";
-import { pendingKeyboard, queuedKeyboard, renderInput, retryKeyboard, statusHeader, updatePreview, videoKeyboard } from "./preview.ts";
+import { pendingKeyboard, queuedKeyboard, retryKeyboard, statusHeader, updatePreview, videoKeyboard } from "./preview.ts";
 import { checkPrice } from "./pricecheck.ts";
 import { ADMIN_CAPTION_MINUTES, NEEDS_ADMIN, NO_CAPTION } from "./review.ts";
-import { postTweet, uploadProductImage } from "./publishers/x.ts";
-import { sendWhatsApp } from "./publishers/whatsapp.ts";
-import { renderTelegram, renderWhatsApp, renderX } from "./render.ts";
+import { goUrl } from "./render.ts";
 import {
   deliveredTargets,
   expiredCoupons,
@@ -20,25 +20,18 @@ import {
   postsAwaitingCaption,
   queueTail,
   recordPublication,
-  recordXUsage,
-  type XUsage,
-  xUsage,
   markDealEnded,
   recentlyPublished,
-  sentTelegramMessages,
+  sentMessages,
   setSchedule,
   transition,
   updateCaption,
   updatePostPrice,
 } from "./repo.ts";
 import { formatSlot, nextSlot, spreadSlot } from "./schedule.ts";
-import { CAPTION_LIMIT, editAnyMessage, type Keyboard, sendPost, visibleLength } from "./telegram.ts";
+import type { Keyboard } from "./telegram.ts";
 import type { PostRow } from "./types.ts";
-import { brl, discountPct, errorMessage, escapeHtml, hasAnyWord, truncate } from "./util.ts";
-
-export function goUrl(cfg: Config, code: string): string {
-  return `${cfg.publicBaseUrl}/go/${code}`;
-}
+import { brl, discountPct, errorMessage, escapeHtml } from "./util.ts";
 
 export interface PublishResult {
   ok: string[];
@@ -48,90 +41,8 @@ export interface PublishResult {
   skipped?: string[];
 }
 
-export interface XPlan {
-  post: boolean;
-  /** Also reply with the link (the expensive kind of post). */
-  reply: boolean;
-  reason?: string;
-}
-
-function daysInMonthBrasilia(now = new Date()): number {
-  const local = new Date(now.getTime() - 3 * 60 * 60 * 1000);
-  return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 0)).getUTCDate();
-}
-
 /**
- * X_MODE=thread rules, so X stays inside X_MONTHLY_BUDGET_USD:
- * - at most X_DAILY_POSTS posts a day;
- * - each store's first deal of the day gets a slot; extra slots go to Amazon /
- *   Mercado Livre, and to Shopee only for niche hardware (X_SHOPEE_EXTRA_WORDS);
- * - spending is capped per day (budget ÷ days in the month) and per month; every
- *   post carries its link reply ($0.20), so one that doesn't fit stays off X.
- */
-export function planXPost(cfg: Config, post: PostRow, usage: XUsage, now = new Date()): XPlan {
-  const x = cfg.x;
-  if (usage.postsToday >= x.dailyPosts) return { post: false, reply: false, reason: `limite de ${x.dailyPosts} posts por dia` };
-  const firstOfStore = !usage.byStoreToday[post.marketplace];
-  if (!firstOfStore && post.marketplace === "shopee" && !hasAnyWord(post.title, x.shopeeExtraWords)) {
-    return { post: false, reply: false, reason: "já teve Shopee hoje e este não é hardware do nicho" };
-  }
-  const daily = x.monthlyBudgetUsd / daysInMonthBrasilia(now);
-  const fits = (cost: number) =>
-    usage.spentMonthUsd + cost <= x.monthlyBudgetUsd + 1e-9 && usage.spentTodayUsd + cost <= daily + 1e-9;
-  if (!fits(x.postCostUsd + x.linkPostCostUsd)) return { post: false, reply: false, reason: "orçamento do X para hoje/mês" };
-  return { post: true, reply: true };
-}
-
-/** X_MODE=thread: a post without link (cheaper and shown to more people), with the product photo, plus a reply with the link. */
-async function publishXThread(cfg: Config, db: Db, post: PostRow, result: PublishResult): Promise<void> {
-  const creds = cfg.x.credentials!;
-  const plan = planXPost(cfg, post, await xUsage(db));
-  if (!plan.post) {
-    result.skipped!.push(`X (${plan.reason})`);
-    return;
-  }
-  try {
-    const link = goUrl(cfg, await getOrCreateLink(db, post.id, "x"));
-    const tail = "👇 Link da oferta no primeiro comentário";
-    const text = renderX(renderInput(cfg, post, link), tail);
-    // A missing or broken photo never blocks the post.
-    const mediaId = await uploadProductImage(creds, post.image_url).catch((e) => {
-      console.warn(`X image for #${post.id}: ${errorMessage(e)}`);
-      return undefined;
-    });
-    const id = await postTweet(creds, text, mediaId ? { mediaIds: [mediaId] } : {});
-    await recordXUsage(db, post.id, "post", cfg.x.postCostUsd);
-    await recordPublication(db, { postId: post.id, channel: "x", target: "", status: "sent", externalId: id });
-    let label = mediaId ? "X (com foto)" : "X";
-    if (plan.reply) {
-      const reply = () => postTweet(creds, `🛒 Link da oferta: ${link}`, { replyTo: id });
-      try {
-        await reply().catch(async () => {
-          // X sometimes refuses a reply to a tweet it just created: wait a moment and try once more.
-          await new Promise((r) => setTimeout(r, 3_000));
-          return reply();
-        });
-        await recordXUsage(db, post.id, "reply", cfg.x.linkPostCostUsd);
-        label += " + link no comentário";
-      } catch (error) {
-        label += ` (⚠️ comentário com link falhou, responda à mão com ${link}: ${errorMessage(error)})`;
-      }
-    }
-    result.ok.push(label);
-  } catch (error) {
-    await recordPublication(db, { postId: post.id, channel: "x", target: "", status: "failed", error: errorMessage(error) });
-    result.failed.push(`X: ${errorMessage(error)}`);
-  }
-}
-
-/** Builds the WhatsApp text for a post using its WhatsApp tracking link. */
-export async function whatsappText(cfg: Config, db: Db, post: PostRow, target = ""): Promise<{ code: string; text: string }> {
-  const code = await getOrCreateLink(db, post.id, "whatsapp", target);
-  return { code, text: renderWhatsApp(renderInput(cfg, post, goUrl(cfg, code))) };
-}
-
-/**
- * Sends an approved post everywhere. Each channel fails independently.
+ * Sends an approved post everywhere (src/channels/). Each destination fails independently.
  * Destinations in `done` ("channel:target") already got it and are skipped.
  */
 export async function publishEverywhere(
@@ -141,76 +52,41 @@ export async function publishEverywhere(
   done: Set<string> = new Set(),
 ): Promise<PublishResult> {
   const result: PublishResult = { ok: [], failed: [], manual: [], skipped: [] };
+  const ctx: SendContext = { cfg, db, log: console.warn };
+  for (const ch of CHANNELS) {
+    const mode = ch.mode(cfg);
+    if (mode === "off") continue;
+    for (const target of ch.targets(cfg)) {
+      const label = target ? `${ch.name} ${target}` : ch.name;
+      const delivered = done.has(`${ch.key}:${target}`);
+      const where = { postId: post.id, channel: ch.key, target };
 
-  // Telegram groups: one tracked link per group, so we can compare groups.
-  for (const chatId of cfg.telegram.groupChatIds) {
-    const label = `Telegram ${chatId}`;
-    if (done.has(`telegram:${chatId}`)) {
-      result.ok.push(label);
-      continue;
-    }
-    try {
-      const code = await getOrCreateLink(db, post.id, "telegram", chatId);
-      const html = renderTelegram(renderInput(cfg, post, goUrl(cfg, code)));
-      const { messageId } = await sendPost(cfg.telegram.botToken, chatId, html, post.image_url);
-      await recordPublication(db, { postId: post.id, channel: "telegram", target: chatId, status: "sent", externalId: String(messageId) });
-      result.ok.push(label);
-    } catch (error) {
-      await recordPublication(db, { postId: post.id, channel: "telegram", target: chatId, status: "failed", error: errorMessage(error) });
-      result.failed.push(`${label}: ${errorMessage(error)}`);
-    }
-  }
-
-  // WhatsApp
-  if (cfg.whatsapp.mode === "share") {
-    const { code } = await whatsappText(cfg, db, post);
-    if (!done.has("whatsapp:")) {
-      await recordPublication(db, { postId: post.id, channel: "whatsapp", target: "", status: "manual" });
-    }
-    result.manual.push([{ text: "📲 Enviar no WhatsApp", url: `${cfg.publicBaseUrl}/wa/${code}` }]);
-  } else if (cfg.whatsapp.mode !== "off") {
-    for (const groupId of cfg.whatsapp.groupIds) {
-      const label = `WhatsApp ${groupId}`;
-      if (done.has(`whatsapp:${groupId}`)) {
+      if (mode === "manual") {
+        // The admin may need the button again, so a retry shows it too.
+        const code = await getOrCreateLink(db, post.id, ch.key, target);
+        if (!delivered) await recordPublication(db, { ...where, status: "manual" });
+        if (ch.shareButton) result.manual.push([ch.shareButton(cfg, code)]);
+        continue;
+      }
+      if (delivered) {
         result.ok.push(label);
         continue;
       }
+      const allowed = ch.canPublish ? await ch.canPublish(ctx, post) : true;
+      if (allowed !== true) {
+        result.skipped!.push(`${label} (${allowed})`);
+        continue;
+      }
       try {
-        const { text } = await whatsappText(cfg, db, post, groupId);
-        const id = await sendWhatsApp(cfg.whatsapp, groupId, text, post.image_url);
-        await recordPublication(db, { postId: post.id, channel: "whatsapp", target: groupId, status: "sent", externalId: id });
-        result.ok.push(label);
+        if (!ch.send) throw new Error("this channel can't send by itself");
+        const link = goUrl(cfg, await getOrCreateLink(db, post.id, ch.key, target));
+        const sent = await ch.send(ctx, target, post, link);
+        await recordPublication(db, { ...where, status: "sent", externalId: sent.externalId });
+        result.ok.push((sent.label ?? label) + ((await sent.after?.()) ?? ""));
       } catch (error) {
-        await recordPublication(db, { postId: post.id, channel: "whatsapp", target: groupId, status: "failed", error: errorMessage(error) });
+        await recordPublication(db, { ...where, status: "failed", error: errorMessage(error) });
         result.failed.push(`${label}: ${errorMessage(error)}`);
       }
-    }
-  }
-
-  // X
-  if (cfg.x.mode === "thread" && cfg.x.credentials) {
-    if (done.has("x:")) result.ok.push("X");
-    else await publishXThread(cfg, db, post, result);
-  } else if (cfg.x.mode === "share") {
-    // Posting by hand is free; the API charges per post. The button opens X with the post written.
-    const code = await getOrCreateLink(db, post.id, "x");
-    if (!done.has("x:")) {
-      await recordPublication(db, { postId: post.id, channel: "x", target: "", status: "manual" });
-    }
-    result.manual.push([{ text: "🐦 Postar no X", url: `${cfg.publicBaseUrl}/x/${code}` }]);
-  } else if (cfg.x.mode !== "off" && cfg.x.credentials && done.has("x:")) {
-    result.ok.push("X");
-  } else if (cfg.x.mode !== "off" && cfg.x.credentials) {
-    try {
-      const code = await getOrCreateLink(db, post.id, "x");
-      const tail = cfg.x.mode === "link" ? goUrl(cfg, code) : cfg.x.noLinkText;
-      const text = renderX(renderInput(cfg, post, goUrl(cfg, code)), tail);
-      const id = await postTweet(cfg.x.credentials, text);
-      await recordPublication(db, { postId: post.id, channel: "x", target: "", status: "sent", externalId: id });
-      result.ok.push("X");
-    } catch (error) {
-      await recordPublication(db, { postId: post.id, channel: "x", target: "", status: "failed", error: errorMessage(error) });
-      result.failed.push(`X: ${errorMessage(error)}`);
     }
   }
   return result;
@@ -406,8 +282,8 @@ const WATCH_PER_RUN = 30;
 
 /**
  * Search run: re-checks recently published deals. Sold out, or more than 5%
- * pricier than when posted -> the Telegram group messages get a banner on top,
- * so nobody clicks a dead deal. (WhatsApp / X messages can't be edited by us.)
+ * pricier than when posted -> messages already sent get a banner on top, so nobody
+ * clicks a dead deal, where the channel can edit them (`markEnded`: only Telegram).
  */
 export async function flagEndedDeals(cfg: Config, db: Db, log: (msg: string) => void = console.log): Promise<number> {
   let ended = 0;
@@ -424,15 +300,14 @@ export async function flagEndedDeals(cfg: Config, db: Db, log: (msg: string) => 
     }
     if (!banner || !(await markDealEnded(db, post.id, banner))) continue;
     ended++;
-    for (const msg of await sentTelegramMessages(db, post.id)) {
-      const code = await getOrCreateLink(db, post.id, "telegram", msg.target);
-      let html = `${banner}\n\n${renderTelegram(renderInput(cfg, post, goUrl(cfg, code)))}`;
-      if (post.image_url && visibleLength(html) > CAPTION_LIMIT) {
-        html = `${banner}\n\n🛍️ <b>${escapeHtml(truncate(post.title, 110))}</b>`;
+    for (const ch of CHANNELS) {
+      if (!ch.markEnded) continue;
+      for (const { target, message_id } of await sentMessages(db, post.id, ch.key)) {
+        const link = goUrl(cfg, await getOrCreateLink(db, post.id, ch.key, target));
+        await ch.markEnded(cfg, { target, externalId: message_id }, banner, post, link).catch((e) =>
+          log(`Could not edit #${post.id} in ${target}: ${errorMessage(e)}`),
+        );
       }
-      await editAnyMessage(cfg.telegram.botToken, msg.target, Number(msg.message_id), html, Boolean(post.image_url)).catch((e) =>
-        log(`Could not edit #${post.id} in ${msg.target}: ${errorMessage(e)}`),
-      );
     }
     log(`Deal #${post.id} ended: ${banner.replace(/<[^>]+>/g, "")}`);
   }

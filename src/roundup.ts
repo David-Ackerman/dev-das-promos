@@ -1,7 +1,11 @@
+import { CHANNELS } from "./channels/index.ts";
+import { telegram } from "./channels/telegram.ts";
+import type { ChannelKey } from "./channels/types.ts";
+import { whatsapp } from "./channels/whatsapp.ts";
 import { activeCampaign, type Config } from "./config.ts";
 import type { Db } from "./db.ts";
-import { goUrl } from "./publish.ts";
 import { shareUrl } from "./publishers/whatsapp.ts";
+import { goUrl } from "./render.ts";
 import {
   createRoundup,
   getOrCreateLink,
@@ -13,7 +17,7 @@ import {
 } from "./repo.ts";
 import { editPost, type Keyboard, sendText } from "./telegram.ts";
 import type { PostRow } from "./types.ts";
-import { brl, errorMessage, escapeHtml, truncate } from "./util.ts";
+import { errorMessage, escapeHtml } from "./util.ts";
 
 /**
  * Weekly "Top 10": the deals people clicked most in the last 7 days that are
@@ -22,51 +26,8 @@ import { brl, errorMessage, escapeHtml, truncate } from "./util.ts";
  */
 const MIN_DEALS = 3;
 
-/** Header and subtitle: "Top 10 da semana", or "Top 10 do 11.11" during a campaign. */
-function roundupHeading(cfg: Config, count: number): { title: string; subtitle: string } {
-  const campaign = activeCampaign(cfg);
-  if (campaign) {
-    const name = campaign.tag.split(/\s+/)[0]!;
-    return { title: `Top ${count} do ${name}`, subtitle: `${campaign.tag}: as ofertas mais clicadas até agora 👇` };
-  }
-  return { title: `Top ${count} da semana`, subtitle: "As promoções que mais bombaram nos últimos 7 dias 👇" };
-}
-
-function priceText(post: PostRow): string {
-  return post.discount_pct > 0 ? `${brl(post.price_cents)} (-${post.discount_pct}%)` : brl(post.price_cents);
-}
-
-export function roundupTelegram(cfg: Config, posts: PostRow[], linkFor: (post: PostRow) => string): string {
-  const items = posts.map(
-    (p, i) => `${i + 1}. <b>${escapeHtml((p.short_title || truncate(p.title, 80)))}</b> — ${priceText(p)}\n👉 ${escapeHtml(linkFor(p))}`,
-  );
-  return [
-    `🔥 <b>${escapeHtml(roundupHeading(cfg, posts.length).title)}</b>`,
-    escapeHtml(roundupHeading(cfg, posts.length).subtitle),
-    "",
-    items.join("\n\n"),
-    "",
-    "<i>Os preços podem ter mudado desde a postagem.</i>",
-    cfg.footer ? `<i>${escapeHtml(cfg.footer)}</i>` : "",
-  ]
-    .join("\n")
-    .trim();
-}
-
-export function roundupWhatsApp(cfg: Config, posts: PostRow[], linkFor: (post: PostRow) => string): string {
-  const items = posts.map((p, i) => `${i + 1}. *${(p.short_title || truncate(p.title, 80))}* — ${priceText(p)}\n👉 ${linkFor(p)}`);
-  return [
-    `🔥 *${roundupHeading(cfg, posts.length).title}*`,
-    roundupHeading(cfg, posts.length).subtitle,
-    "",
-    items.join("\n\n"),
-    "",
-    "_Os preços podem ter mudado desde a postagem._",
-    cfg.footer ? `_${cfg.footer}_` : "",
-  ]
-    .join("\n")
-    .trim();
-}
+/** How the admin sees it, and the Telegram groups get it. */
+export const roundupTelegram = telegram.roundup.render;
 
 function previewKeyboard(id: number): Keyboard {
   return [
@@ -94,34 +55,49 @@ export async function proposeRoundup(cfg: Config, db: Db): Promise<string> {
   return `Resumo #${id} com ${posts.length} promoções enviado para aprovação.`;
 }
 
+/** Each target's own tracked link for every deal in the list. */
+async function roundupLinks(cfg: Config, db: Db, posts: PostRow[], channel: ChannelKey, target: string): Promise<(post: PostRow) => string> {
+  const codes = new Map<number, string>();
+  for (const p of posts) codes.set(p.id, await getOrCreateLink(db, p.id, channel, target));
+  return (p) => goUrl(cfg, codes.get(p.id)!);
+}
+
 /** ✅ on the roundup preview. Safe to tap twice: the pending -> sent gate lets one through. */
 export async function sendRoundup(cfg: Config, db: Db, id: number): Promise<string> {
   if (!(await transitionRoundup(db, id, "pending", "sent"))) return "Esse resumo já foi processado.";
   const roundup = (await getRoundup(db, id))!;
   const posts = await getPostsByIds(db, roundup.post_ids);
-  const ok: string[] = [];
+  const sentTo: string[] = [];
   const failed: string[] = [];
-  for (const chatId of cfg.telegram.groupChatIds) {
-    try {
-      const codes = new Map<number, string>();
-      for (const p of posts) codes.set(p.id, await getOrCreateLink(db, p.id, "telegram", chatId));
-      await sendText(cfg.telegram.botToken, chatId, roundupTelegram(cfg, posts, (p) => goUrl(cfg, codes.get(p.id)!)));
-      ok.push(chatId);
-    } catch (error) {
-      failed.push(`${chatId}: ${errorMessage(error)}`);
+  const keyboard: Keyboard = [];
+  for (const ch of CHANNELS) {
+    const mode = ch.mode(cfg);
+    if (!ch.roundup || mode === "off") continue;
+    if (mode === "manual") {
+      if (ch.roundup.shareButton) keyboard.push([ch.roundup.shareButton(cfg, id)]);
+      continue;
     }
+    if (!ch.roundup.send) continue;
+    const ok: string[] = [];
+    for (const target of ch.targets(cfg)) {
+      try {
+        await ch.roundup.send(cfg, target, ch.roundup.render(cfg, posts, await roundupLinks(cfg, db, posts, ch.key, target)));
+        ok.push(target);
+      } catch (error) {
+        failed.push(`${target}: ${errorMessage(error)}`);
+      }
+    }
+    if (ok.length) sentTo.push(`${ch.name} ${ok.join(", ")}`);
   }
-  const keyboard: Keyboard =
-    cfg.whatsapp.mode === "share" ? [[{ text: "📲 Enviar no WhatsApp", url: `${cfg.publicBaseUrl}/wr/${id}` }]] : [];
   const lines = [
-    ok.length ? `Enviado: Telegram ${ok.join(", ")}` : "",
+    sentTo.length ? `Enviado: ${sentTo.join(", ")}` : "",
     failed.length ? `Falhou: ${failed.join(" | ")}` : "",
   ].filter(Boolean);
   if (roundup.preview_chat_id && roundup.preview_message_id) {
     const html = `✅ <b>Resumo #${id} enviado</b>${lines.length ? `\n<i>${escapeHtml(lines.join("\n"))}</i>` : ""}\n➖➖➖➖➖➖\n${roundupTelegram(cfg, posts, () => `${cfg.publicBaseUrl}/go/•••••••`)}`;
     await editPost(cfg.telegram.botToken, roundup.preview_chat_id, Number(roundup.preview_message_id), false, html, keyboard).catch(() => {});
   }
-  return failed.length && !ok.length ? "Falhou ao enviar 😕" : "Resumo enviado! 🚀";
+  return failed.length && !sentTo.length ? "Falhou ao enviar 😕" : "Resumo enviado! 🚀";
 }
 
 /** ❌ on the roundup preview. */
@@ -139,7 +115,5 @@ export async function roundupWhatsAppUrl(cfg: Config, db: Db, id: number): Promi
   const roundup = await getRoundup(db, id);
   if (!roundup || roundup.status !== "sent") return undefined;
   const posts = await getPostsByIds(db, roundup.post_ids);
-  const codes = new Map<number, string>();
-  for (const p of posts) codes.set(p.id, await getOrCreateLink(db, p.id, "whatsapp"));
-  return shareUrl(roundupWhatsApp(cfg, posts, (p) => goUrl(cfg, codes.get(p.id)!)));
+  return shareUrl(whatsapp.roundup.render(cfg, posts, await roundupLinks(cfg, db, posts, whatsapp.key, "")));
 }
