@@ -4,7 +4,7 @@ import { activeCampaign } from "./config.ts";
 import type { Db } from "./db.ts";
 import { renderTelegram, storeName } from "./render.ts";
 import type { ImageDecision } from "./images.ts";
-import { setPostImage, setPreview } from "./repo.ts";
+import { getPost, type PricedFile, setPostImage, setPreview } from "./repo.ts";
 import { editPhoto, editPost, type Keyboard, sendPhotoFile, sendPost, tg, type UploadedImage } from "./telegram.ts";
 import type { PostRow } from "./types.ts";
 import { formatSlot } from "./schedule.ts";
@@ -131,6 +131,32 @@ export async function swapPreviewPhoto(cfg: Config, db: Db, post: PostRow, photo
   return fileId;
 }
 
+type Generated = Extract<ImageDecision, { kind: "generated" }>;
+
+/** The preview already shows the priceless picture (`plainFileId`): put the one with the price over it. */
+async function addPricedPhoto(cfg: Config, chatId: string, messageId: number, image: Generated, plainFileId: string, html: string, keyboard: Keyboard) {
+  try {
+    const fileId = await editPhoto(cfg.telegram.botToken, chatId, messageId, image.image, html, keyboard);
+    return { fileId, priced: { priceCents: image.priced!.priceCents, plainFileId } };
+  } catch (error) {
+    console.warn(`picture with the price failed, keeping the one without: ${(error as Error).message}`);
+    return { fileId: plainFileId };
+  }
+}
+
+/**
+ * swapPreviewPhoto for a picture we made. With a price on it, both versions go through the
+ * preview (that's how Telegram gives each a file_id), the one with the price last.
+ */
+export async function swapPreviewImage(cfg: Config, db: Db, post: PostRow, image: Generated): Promise<{ fileId: string; priced?: PricedFile }> {
+  const fileId = await swapPreviewPhoto(cfg, db, post, image.priced?.plain ?? image.image);
+  if (!fileId) throw new Error("Telegram didn't return the photo");
+  if (!image.priced) return { fileId };
+  const fresh = await getPost(db, post.id); // the preview may be a new message now
+  if (!fresh?.preview_chat_id || !fresh.preview_message_id) return { fileId };
+  return addPricedPhoto(cfg, fresh.preview_chat_id, Number(fresh.preview_message_id), image, fileId, previewHtml(cfg, post, previewHeader(post)), previewKeyboard(cfg, post));
+}
+
 /** Redraws a preview for its current state (pending, or queued with its slot) after the text changed. */
 export async function refreshPreview(cfg: Config, post: PostRow): Promise<void> {
   if (post.status === "queued" && post.scheduled_at) {
@@ -177,14 +203,12 @@ export async function sendPreview(cfg: Config, db: Db, post: PostRow, image?: Im
   if (image?.kind === "generated") {
     const withNote = { ...post, image_source: "generated", image_note: image.note };
     try {
-      const { messageId, fileId } = await sendPhotoFile(
-        cfg.telegram.botToken,
-        cfg.telegram.adminChatId,
-        image.image,
-        previewHtml(cfg, withNote),
-        pendingKeyboard(withNote, cfg),
-      );
-      await setPostImage(db, post.id, { url: postImageUrl(cfg, post.id), fileId, source: "generated", note: image.note });
+      const { botToken, adminChatId } = cfg.telegram;
+      const html = previewHtml(cfg, withNote);
+      const keyboard = pendingKeyboard(withNote, cfg);
+      const { messageId, fileId } = await sendPhotoFile(botToken, adminChatId, image.priced?.plain ?? image.image, html, keyboard);
+      const files = image.priced ? await addPricedPhoto(cfg, adminChatId, messageId, image, fileId, html, keyboard) : { fileId };
+      await setPostImage(db, post.id, { url: postImageUrl(cfg, post.id), ...files, source: "generated", note: image.note });
       await setPreview(db, post.id, cfg.telegram.adminChatId, messageId, true);
       return { ...withNote, image_url: postImageUrl(cfg, post.id) };
     } catch (error) {
@@ -210,8 +234,16 @@ export async function updatePreview(
   post: PostRow,
   header: string | undefined,
   keyboard: Keyboard,
+  /** Also swaps the photo (a Telegram file_id). */
+  photo?: string,
 ): Promise<void> {
   if (!post.preview_chat_id || !post.preview_message_id) return;
+  if (photo && post.preview_has_photo) {
+    const swapped = await editPhoto(cfg.telegram.botToken, post.preview_chat_id, Number(post.preview_message_id), photo, previewHtml(cfg, post, header), keyboard).catch((error) => {
+      console.warn(`preview photo not swapped: ${(error as Error).message}`);
+    });
+    if (swapped) return;
+  }
   await editPost(
     cfg.telegram.botToken,
     post.preview_chat_id,

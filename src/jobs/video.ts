@@ -39,6 +39,8 @@ const dir = mkdtempSync(join(tmpdir(), "video-"));
 try {
   const post = await getPost(db, postId);
   if (!post) throw new Error(`Post #${postId} not found`);
+  // The video writes the price itself: our own pictures come without it.
+  const ownImage = post.image_source === "generated";
   const spec: VideoSpec = {
     hook: post.caption,
     title: post.title,
@@ -47,7 +49,7 @@ try {
     originalPriceCents: post.original_price_cents,
     discountPct: post.discount_pct,
     brand: cfg.site.name,
-    imagePath: await productImage(post.image_url, dir),
+    imagePath: await productImage(ownImage ? `${cfg.publicBaseUrl}/img/${post.id}-plain.jpg` : post.image_url, dir),
   };
   const out = join(dir, `oferta-${post.id}.mp4`);
   await buildVideo(spec, out, dir, FONT);

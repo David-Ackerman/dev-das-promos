@@ -7,8 +7,8 @@ import { describe, it } from "node:test";
  * same files happily, so without this test a wrong import is only found after a deploy.
  */
 const ROOT = new URL("../", import.meta.url);
-const FORBIDDEN_FILES = ["src/db-node.ts", "src/jobs/image-tools.ts"];
-const FORBIDDEN_PACKAGES = ["postgres", "sharp"];
+const FORBIDDEN_FILES = ["src/db-node.ts", "src/jobs/image-tools.ts", "src/jobs/cutout.ts", "src/jobs/brand-art.ts"];
+const FORBIDDEN_PACKAGES = ["postgres", "sharp", "onnxruntime-node"];
 
 /** What a file really loads: `import type` / `export type` disappear when it runs. */
 export function importsOf(source: string): string[] {

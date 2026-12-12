@@ -7,6 +7,7 @@ import type { PhotoCheck } from "./ai/text.ts";
 import type { AiConfig, ImageConfig } from "./config.ts";
 import { bestImageUrl } from "./publishers/x.ts";
 import type { UploadedImage } from "./telegram.ts";
+import type { Marketplace } from "./types.ts";
 import { errorMessage, truncate } from "./util.ts";
 
 /**
@@ -32,15 +33,38 @@ export { scenePrompt };
 
 export type ImageDecision =
   | { kind: "store"; note?: string }
-  | { kind: "generated"; image: UploadedImage; note: string; model: string }
+  | {
+      kind: "generated";
+      image: UploadedImage;
+      note: string;
+      model: string;
+      /** When `image` shows a price: that price, and the same picture without it. */
+      priced?: { plain: UploadedImage; priceCents: number };
+    }
   /** No photo, or a blank one: the search skips the product. */
   | { kind: "unusable"; note: string };
+
+/** What the branded picture says about the deal. */
+export interface Offer {
+  marketplace: Marketplace;
+  priceCents: number;
+  originalPriceCents?: number | null;
+  discountPct: number;
+}
+
+/** `plain` is the same picture without the price, made when `image` has one. */
+export interface Branded {
+  image: UploadedImage;
+  plain?: UploadedImage;
+}
 
 /** Pixel work (src/jobs/image-tools.ts). Passed in by the jobs: it needs a native library. */
 export interface ImageTools {
   analyze(photo: UploadedImage): Promise<{ whiteBackground: boolean; blank: boolean }>;
-  /** The product on the channel's own background. */
-  brand(photo: UploadedImage): Promise<UploadedImage>;
+  /** The product in the channel's own picture, with the offer's price when given. */
+  brand(photo: UploadedImage, offer?: Offer): Promise<Branded>;
+  /** An AI scene, untouched, with the logo and the offer in a strip below it. */
+  frame(scene: UploadedImage, offer?: Offer): Promise<Branded>;
   shrink(photo: UploadedImage, max: number): Promise<UploadedImage>;
 }
 
@@ -157,7 +181,7 @@ async function aiScene(
 export async function decideImage(
   ai: AiConfig,
   cfg: ImageConfig,
-  product: { title: string; imageUrl?: string | null; marketplace: string },
+  product: { title: string; imageUrl?: string | null; marketplace: string; offer?: Offer },
   deps: ImageDeps,
   opts: { force?: boolean; dryRun?: boolean } = {},
 ): Promise<ImageDecision> {
@@ -189,11 +213,18 @@ export async function decideImage(
   const problem = opts.force ? "nova imagem" : text ? "foto da loja com muito texto" : "foto da loja com fundo branco";
   if (opts.dryRun) return { kind: "store", note: `${problem}: geraria uma cena (${check?.scene || "cena padrão"})` };
   const made = await aiScene(ai, cfg, photo, product.title, check?.scene ?? "", deps);
-  if ("image" in made) return { kind: "generated", image: made.image, model: made.model, note: `🖼️ imagem de IA (${problem})` };
+  const withPrice = ({ image, plain }: Branded) => ({ image, priced: plain && product.offer ? { plain, priceCents: product.offer.priceCents } : undefined });
+  if ("image" in made) {
+    const framed = await tools?.frame(made.image, product.offer).catch((error) => {
+      log(`logo and price not added to the scene: ${errorMessage(error)}`);
+      return undefined;
+    });
+    return { kind: "generated", ...withPrice(framed ?? { image: made.image }), model: made.model, note: `🖼️ imagem de IA (${problem})` };
+  }
   // The free fallback: only for white backgrounds (or on request); it wouldn't remove text.
   if (tools && (white || opts.force)) {
     try {
-      return { kind: "generated", image: await tools.brand(photo), model: "branded", note: `🖼️ fundo da marca (${problem}; ${made.why})` };
+      return { kind: "generated", ...withPrice(await tools.brand(photo, product.offer)), model: "branded", note: `🖼️ fundo da marca (${problem}; ${made.why})` };
     } catch (error) {
       log(`branded background failed: ${errorMessage(error)}`);
     }

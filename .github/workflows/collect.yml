@@ -27,6 +27,14 @@ jobs:
           cache: npm
           cache-dependency-path: package.json
       - run: npm install --no-audit --no-fund --omit=dev
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip # no GPU files
+      - name: Keep the cut-out model between runs
+        uses: actions/cache@v4
+        with:
+          path: .cache/models
+          key: cutout-${{ hashFiles('src/jobs/cutout.ts') }}
+          restore-keys: cutout-
       - name: Load settings from repository variables and the listed secrets
         run: node src/jobs/gh-export-env.ts
         env:

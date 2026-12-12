@@ -299,21 +299,41 @@ export async function findPostByPreview(
   return rows[0];
 }
 
+/** A photo with a price drawn on it: which price, and the same photo without it. */
+export interface PricedFile {
+  priceCents: number;
+  plainFileId: string;
+}
+
 /** Our own photo for a post (an AI scene), or back to the store photo with `null`. */
 export async function setPostImage(
   db: Db,
   postId: number,
-  image: { url: string; fileId: string; source: string; note?: string } | null,
+  image: { url: string; fileId: string; source: string; note?: string; priced?: PricedFile } | null,
   note?: string,
 ): Promise<void> {
   await db.query(
-    `UPDATE posts SET image_url = $2, image_file_id = $3, image_source = $4, image_note = $5 WHERE id = $1`,
-    [postId, image?.url ?? null, image?.fileId ?? null, image?.source ?? null, image?.note ?? note ?? null],
+    `UPDATE posts SET image_url = $2, image_file_id = $3, image_source = $4, image_note = $5,
+            image_price_cents = $6, image_plain_file_id = $7 WHERE id = $1`,
+    [
+      postId,
+      image?.url ?? null,
+      image?.fileId ?? null,
+      image?.source ?? null,
+      image?.note ?? note ?? null,
+      image?.priced?.priceCents ?? null,
+      image?.priced?.plainFileId ?? null,
+    ],
   );
 }
 
-export async function postImageFileId(db: Db, postId: number): Promise<string | undefined> {
-  const rows = await db.query<{ image_file_id: string | null }>(`SELECT image_file_id FROM posts WHERE id = $1`, [postId]);
+/** The post's own photo in Telegram; the one without a price when the price in the picture is no longer the post's, or with `plain`. */
+export async function postImageFileId(db: Db, postId: number, plain = false): Promise<string | undefined> {
+  const rows = await db.query<{ image_file_id: string | null }>(
+    `SELECT CASE WHEN image_price_cents <> price_cents OR ($2 AND image_plain_file_id IS NOT NULL) THEN image_plain_file_id ELSE image_file_id END AS image_file_id
+     FROM posts WHERE id = $1`,
+    [postId, plain],
+  );
   return rows[0]?.image_file_id ?? undefined;
 }
 

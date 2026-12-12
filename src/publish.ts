@@ -26,6 +26,7 @@ import {
   setSchedule,
   transition,
   updateCaption,
+  postImageFileId,
   updatePostPrice,
 } from "./repo.ts";
 import { formatSlot, nextSlot, spreadSlot } from "./schedule.ts";
@@ -218,11 +219,14 @@ async function holdIfPriceChanged(cfg: Config, db: Db, post: PostRow): Promise<s
     const header =
       `💸 <b>#${post.id} O preço subiu: ${brl(post.price_cents)} → ${brl(check.priceCents)}</b>\n` +
       "Não publiquei. Toque ✅ para publicar com o preço novo.";
-    await updatePreview(cfg, fresh, header, pendingKeyboard(fresh, cfg));
+    await updatePreview(cfg, fresh, header, pendingKeyboard(fresh, cfg), await pictureNow(db, fresh));
     return "O preço subiu: não publiquei.";
   }
   return undefined;
 }
+
+/** A picture we made may show the old price: what /img serves from now on. */
+const pictureNow = async (db: Db, post: PostRow) => (post.image_source === "generated" ? postImageFileId(db, post.id) : undefined);
 
 /** The post is already in "publishing" (so nobody else is sending it): send and record the outcome. */
 async function finishPublishing(cfg: Config, db: Db, postId: number, opts: { checkPrice?: boolean } = {}): Promise<string> {

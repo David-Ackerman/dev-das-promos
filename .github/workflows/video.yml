@@ -30,6 +30,8 @@ jobs:
           cache: npm
           cache-dependency-path: package.json
       - run: npm install --no-audit --no-fund --omit=dev
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip # no GPU files
       - name: Install ffmpeg and fonts
         run: |
           sudo apt-get update -qq
