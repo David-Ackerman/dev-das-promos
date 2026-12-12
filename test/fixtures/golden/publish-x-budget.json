@@ -1,0 +1,13 @@
+{
+  "calls": [],
+  "publications": [],
+  "links": [],
+  "result": {
+    "ok": [],
+    "failed": [],
+    "manual": [],
+    "skipped": [
+      "X (limite de 0 posts por dia)"
+    ]
+  }
+}

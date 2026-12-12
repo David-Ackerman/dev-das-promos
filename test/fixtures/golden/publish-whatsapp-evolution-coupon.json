@@ -1,0 +1,61 @@
+{
+  "calls": [
+    {
+      "call": "POST https://evo.test/message/sendText/promos",
+      "body": {
+        "number": "123@g.us",
+        "text": "*CUPOM FRESQUINHO NA KABUM!*\n\n🎟️ *Cupom KaBuM!: 10% OFF*\n🔑 Código: `TEC10`\n🛒 Compras a partir de R$ 200,00 · desconto máximo de R$ 50,00\n⏰ Válido até 09/01 às 23:59\n\n📋 *Como usar*\n1. Toque no link e coloque os produtos no carrinho\n2. No pagamento, procure o campo \"Cupom\" (ou \"Código de desconto\"), cole `TEC10` e toque em Aplicar\n3. O carrinho precisa ter pelo menos R$ 200,00\n4. Confira o desconto antes de pagar\n• Só no app\n\n👉 https://promo.example.workers.dev/go/whatsapp123gus-p8",
+        "linkPreview": true
+      }
+    },
+    {
+      "call": "POST https://evo.test/message/sendText/promos",
+      "body": {
+        "number": "456@newsletter",
+        "text": "*CUPOM FRESQUINHO NA KABUM!*\n\n🎟️ *Cupom KaBuM!: 10% OFF*\n🔑 Código: `TEC10`\n🛒 Compras a partir de R$ 200,00 · desconto máximo de R$ 50,00\n⏰ Válido até 09/01 às 23:59\n\n📋 *Como usar*\n1. Toque no link e coloque os produtos no carrinho\n2. No pagamento, procure o campo \"Cupom\" (ou \"Código de desconto\"), cole `TEC10` e toque em Aplicar\n3. O carrinho precisa ter pelo menos R$ 200,00\n4. Confira o desconto antes de pagar\n• Só no app\n\n👉 https://promo.example.workers.dev/go/whatsapp456newsletter-p8",
+        "linkPreview": true
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 8,
+      "channel": "whatsapp",
+      "target": "123@g.us",
+      "status": "sent",
+      "external_id": "wa-1",
+      "error": null
+    },
+    {
+      "post_id": 8,
+      "channel": "whatsapp",
+      "target": "456@newsletter",
+      "status": "sent",
+      "external_id": "wa-2",
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [
+      "WhatsApp 123@g.us",
+      "WhatsApp 456@newsletter"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  },
+  "done": [
+    "whatsapp:123@g.us",
+    "whatsapp:456@newsletter"
+  ],
+  "retry": {
+    "ok": [
+      "WhatsApp 123@g.us",
+      "WhatsApp 456@newsletter"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}

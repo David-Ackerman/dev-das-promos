@@ -1,0 +1,67 @@
+{
+  "calls": [
+    {
+      "call": "POST https://api.telegram.org/bot123:abc/sendMessage",
+      "body": {
+        "chat_id": "-1001",
+        "text": "<b>CUPOM FRESQUINHO NA KABUM!</b>\n\n🎟️ <b>Cupom KaBuM!: 10% OFF</b>\n🔑 Código: <code>TEC10</code>\n🛒 Compras a partir de R$ 200,00 · desconto máximo de R$ 50,00\n⏰ Válido até 09/01 às 23:59\n\n📋 <b>Como usar</b>\n1. Toque no link e coloque os produtos no carrinho\n2. No pagamento, procure o campo \"Cupom\" (ou \"Código de desconto\"), cole <code>TEC10</code> e toque em Aplicar\n3. O carrinho precisa ter pelo menos R$ 200,00\n4. Confira o desconto antes de pagar\n• Só no app\n\n👉 https://promo.example.workers.dev/go/telegram-1001-p8",
+        "parse_mode": "HTML",
+        "link_preview_options": {
+          "is_disabled": false
+        }
+      }
+    },
+    {
+      "call": "POST https://api.telegram.org/bot123:abc/sendMessage",
+      "body": {
+        "chat_id": "-1002",
+        "text": "<b>CUPOM FRESQUINHO NA KABUM!</b>\n\n🎟️ <b>Cupom KaBuM!: 10% OFF</b>\n🔑 Código: <code>TEC10</code>\n🛒 Compras a partir de R$ 200,00 · desconto máximo de R$ 50,00\n⏰ Válido até 09/01 às 23:59\n\n📋 <b>Como usar</b>\n1. Toque no link e coloque os produtos no carrinho\n2. No pagamento, procure o campo \"Cupom\" (ou \"Código de desconto\"), cole <code>TEC10</code> e toque em Aplicar\n3. O carrinho precisa ter pelo menos R$ 200,00\n4. Confira o desconto antes de pagar\n• Só no app\n\n👉 https://promo.example.workers.dev/go/telegram-1002-p8",
+        "parse_mode": "HTML",
+        "link_preview_options": {
+          "is_disabled": false
+        }
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 8,
+      "channel": "telegram",
+      "target": "-1001",
+      "status": "sent",
+      "external_id": "1",
+      "error": null
+    },
+    {
+      "post_id": 8,
+      "channel": "telegram",
+      "target": "-1002",
+      "status": "sent",
+      "external_id": "2",
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [
+      "Telegram -1001",
+      "Telegram -1002"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  },
+  "done": [
+    "telegram:-1001",
+    "telegram:-1002"
+  ],
+  "retry": {
+    "ok": [
+      "Telegram -1001",
+      "Telegram -1002"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}

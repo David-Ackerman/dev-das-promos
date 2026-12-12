@@ -1,0 +1,63 @@
+{
+  "calls": [
+    {
+      "call": "POST https://api.telegram.org/bot123:abc/sendPhoto",
+      "body": {
+        "chat_id": "-1001",
+        "photo": "https://cdn.store/fone.jpg",
+        "caption": "<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/telegram-1001-p7",
+        "parse_mode": "HTML"
+      }
+    },
+    {
+      "call": "POST https://api.telegram.org/bot123:abc/sendPhoto",
+      "body": {
+        "chat_id": "-1002",
+        "photo": "https://cdn.store/fone.jpg",
+        "caption": "<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/telegram-1002-p7",
+        "parse_mode": "HTML"
+      }
+    }
+  ],
+  "publications": [
+    {
+      "post_id": 7,
+      "channel": "telegram",
+      "target": "-1001",
+      "status": "sent",
+      "external_id": "1",
+      "error": null
+    },
+    {
+      "post_id": 7,
+      "channel": "telegram",
+      "target": "-1002",
+      "status": "sent",
+      "external_id": "2",
+      "error": null
+    }
+  ],
+  "xCalls": [],
+  "result": {
+    "ok": [
+      "Telegram -1001",
+      "Telegram -1002"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  },
+  "done": [
+    "telegram:-1001",
+    "telegram:-1002"
+  ],
+  "retry": {
+    "ok": [
+      "Telegram -1001",
+      "Telegram -1002"
+    ],
+    "failed": [],
+    "manual": [],
+    "skipped": []
+  }
+}

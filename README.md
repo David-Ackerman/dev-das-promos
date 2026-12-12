@@ -3,7 +3,7 @@
 Finds Amazon and Shopee deals a few times a day and turns them into posts with your affiliate links and a short, funny AI-written text. It sends each post to **you on Telegram for approval**. When you tap ✅, it publishes to your **Telegram groups**, **WhatsApp** and **X**, and every link goes through our own redirect so we can see **which products, stores and channels get clicks**.
 
 ```
-GitHub Actions (started 5x/day by the Worker) Cloudflare Worker (always on, free)
+GitHub Actions (started 3x/day by the Worker) Cloudflare Worker (always on, free)
  ├─ fetch Shopee / Amazon deals               ├─ /telegram/webhook  ✅ ❌ 🔄 buttons, /stats …
  ├─ pick the best (discount, commission,      │     └─ on ✅: queue → Telegram groups, WhatsApp, X
  │  sales, no repeats, no fake discounts)     ├─ every 5 min: publish the next queued post
@@ -20,7 +20,7 @@ Everything runs on free plans: **GitHub Actions**, **Cloudflare Workers** and **
 
 ## How it works day to day
 
-1. At 6h, 9h, 12h, 15h, 18h and 21h (Brasília time), the bot sends you previews of the best new deals (`POSTS_PER_RUN`, default 2). It ranks them by discount, what a sale pays you (commission), sales and rating, and skips products that were cheaper in the last 30 days (fake "discounts").
+1. At 6h, 12h and 18h (Brasília time), the bot sends you previews of the best new deals (`POSTS_PER_RUN`, default 2). It ranks them by discount, what a sale pays you (commission), sales and rating, and skips products that were cheaper in the last 30 days (fake "discounts").
 2. Each preview has these buttons:
    - **✅ Aprovar** puts it in the queue (see below). If nothing went out recently, it's published right away.
    - **❌ Recusar** discards it. The product won't come back for 14 days.
@@ -223,16 +223,23 @@ src/
   bot.ts            buttons, replies and commands                         (Worker)
   publish.ts        approve → Telegram groups, WhatsApp, X                (Worker)
   http.ts           /go, /wa, /telegram/webhook routes; worker.ts wires Neon
-  providers/        amazon.ts, shopee.ts
+  providers/        store APIs: amazon, amazon-scrape, shopee, aliexpress, mercadolivre
   publishers/       whatsapp.ts, x.ts
   manual.ts         links you send to the bot -> product -> preview       (Worker)
   coupon.ts         /cupom: parse, how-to-use steps, validity             (Worker)
   schedule.ts       publishing queue timing; pricecheck.ts re-reads prices
   site.ts           public deals page; roundup.ts weekly Top 10           (Worker)
-  ai.ts render.ts preview.ts share.ts repo.ts telegram.ts config.ts
+  seo.ts mcp.ts     sitemap, feed, llms.txt; MCP server and JSON API      (Worker)
+  ai.ts review.ts   captions; the second AI that checks them and the channel's theme
+  images.ts         photo check and AI scenes; quality.ts what's worth posting
+  mlbatch.ts        daily Mercado Livre picks; video.ts short videos      (GitHub Actions)
+  render.ts preview.ts share.ts repo.ts telegram.ts config.ts
   jobs/             CLI entry points used by npm scripts and workflows
 migrations/         SQL, applied once each, never rolled back
-.github/workflows/  deploy (push to main), collect (cron), backup (daily), ci (PRs)
+.github/workflows/  deploy (push to main), ci (PRs), backup (daily), restore (by hand), ai-check (by hand);
+                    started by the Worker: collect (cron), heal, image, links, video
+deploy/evolution/   WhatsApp gateway server (docs/WHATSAPP.md)
+test/fixtures/golden/  what each channel and AI model is sent today (UPDATE_GOLDEN=1 npm test rewrites it)
 ```
 
 ## License

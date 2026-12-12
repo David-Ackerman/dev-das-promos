@@ -76,10 +76,11 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | Provider | Part | What it does | Code |
 |---|---|---|---|
 | **Cloudflare Workers** | Worker `das-promos` | Telegram webhook (buttons, commands, links sent by the admin), tracked redirects `/go`, WhatsApp/X share pages, public deals page, publishing to the channels | `src/worker.ts` → `src/http.ts` |
-| | Cron triggers | Start the deal search, publish the queue, propose the weekly Top 10 | `wrangler.toml`, `scheduled()` in `src/http.ts` |
+| | Cron triggers | Start the deal search (hourly during a campaign), publish the queue, propose the weekly Top 10 | `wrangler.toml`, `scheduled()` in `src/http.ts` |
 | | Static assets | Banner and link-preview image of the site | `public/` |
 | **GitHub Actions** | `collect.yml` | Deal search: stores → ranking → AI caption → preview to the admin | `src/jobs/collect.ts` → `src/collect.ts` |
 | | `heal.yml` | Rewrites captions that fell back to a template when the Worker ran out of time | `src/jobs/heal.ts` |
+| | `image.yml` | New AI photo for a preview (🖼️ button), or the photo check for a link the admin sent | `src/jobs/image.ts` → `src/images.ts` |
 | | `deploy.yml` | Tests, backup, migrations, Worker deploy, Worker settings, Telegram webhook | see [Deploying](#3-deploying) |
 | | `backup.yml` | Daily `pg_dump`, kept 90 days as an artifact | — |
 | | `restore.yml` | By hand: puts a `db-backup-N` artifact back, only into an empty database | — |
@@ -96,6 +97,7 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | **Telegram** | Bot API | Previews and buttons for the admin, posts in the groups, banners on ended deals | `src/telegram.ts`, `src/bot.ts` |
 | **X** | API v2 (pay-per-use) | Post without link + product photo, reply with the link, within the budget | `src/publishers/x.ts`, `src/publish.ts` |
 | **WhatsApp** | Share link · Evolution · Z-API | One-tap share for the admin, or automatic sending through a gateway | `src/publishers/whatsapp.ts`, `src/share.ts` |
+| **Google Cloud VM** (only with `WHATSAPP_MODE=evolution`) | Evolution API in Docker (e2-micro, free) | Stays logged in to a dedicated WhatsApp number and sends the posts; each search run checks its session | `deploy/evolution/`, [WHATSAPP.md](./WHATSAPP.md) |
 | **GitHub API** | `workflow_dispatch` | Lets the Worker (cron, `/buscar`, AI retry) start Actions workflows | `triggerCollect` in `src/bot.ts` |
 
 **Two runtimes, one codebase.** The same TypeScript runs in both places (Node
@@ -143,7 +145,7 @@ Actions jobs read settings fresh on every run.
 
 ## 4. Main flows
 
-### 4.1 Deal search (6× a day)
+### 4.1 Deal search (3× a day)
 
 GitHub's own scheduler runs late or skips runs, so a Worker cron starts the
 search on time through the GitHub API.
@@ -151,7 +153,7 @@ search on time through the GitHub API.
 ```mermaid
 sequenceDiagram
   autonumber
-  participant Cron as Worker cron<br/>(6h, 9h, 12h, 15h, 18h, 21h)
+  participant Cron as Worker cron<br/>(6h, 12h, 18h)
   participant GH as GitHub Actions<br/>collect.yml
   participant DB as Neon
   participant Shopee
@@ -274,11 +276,13 @@ sequenceDiagram
 
 | When (Brasília) | Who | What |
 |---|---|---|
-| Every 5 min | Worker cron `*/5 * * * *` | Publish the next queued post whose time has come |
+| Every 5 min | Worker cron `*/5 * * * *` | Send on previews whose line the admin didn't write in 1 h, with name and price only (`releaseUncaptioned`); then publish the next queued post whose time has come (`publishDue`) |
 | 6h, 12h, 18h | Worker cron `7 9,15,21 * * *` | Start `collect.yml` (deal search). Its approved posts are spread until the next search (`COLLECT_HOURS`, `spreadSlot` in `src/schedule.ts`). 🔎 / `/buscar` runs one any time |
+| Every hour at :37, only during a campaign (`CAMPAIGN_TAG` + `CAMPAIGN_UNTIL`) | Worker cron `37 * * * *` | Extra deal search inside `POSTING_HOURS`; "Top do dia" preview at 12h and 19h |
 | Sundays 18h | Worker cron `0 21 * * SUN` | Weekly Top 10 preview for the admin |
 | Daily ~3h | GitHub schedule (`backup.yml`) | `pg_dump` backup |
 | On demand | Worker → `heal.yml` | Rewrite captions that fell back to a template |
+| On demand | Worker → `image.yml` (🖼️, or a link the admin sends with `IMAGE_MODEL` set) | Make an AI photo of the product and swap it into the preview |
 | On demand | Worker → `video.yml` (🎬 / `/video id`) | Build a 10 s vertical video with ffmpeg and send it to the admin chat |
 | On demand | Worker → `links.yml` (4+ links in one message) | Turn each link into a preview |
 
@@ -404,6 +408,17 @@ erDiagram
     date day PK
     text source PK "x | ig | share | '' = direct"
     int views
+  }
+  image_usage {
+    int id PK
+    text model
+    numeric cost_usd "0 = free"
+    timestamptz created_at
+  }
+  ml_suggestions {
+    text external_id PK
+    date day PK "one batch a day"
+    text title
   }
 ```
 

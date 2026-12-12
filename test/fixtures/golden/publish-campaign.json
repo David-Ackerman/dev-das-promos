@@ -1,0 +1,67 @@
+[
+  {
+    "call": "POST https://api.telegram.org/bot123:abc/sendPhoto",
+    "body": {
+      "chat_id": "-1001",
+      "photo": "https://cdn.store/fone.jpg",
+      "caption": "🔥 <b>11.11 A maior liquida</b>\n\n<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/telegram-1001-p7\n\n<i>#publi · link de afiliado</i>",
+      "parse_mode": "HTML"
+    }
+  },
+  {
+    "call": "POST https://api.telegram.org/bot123:abc/sendPhoto",
+    "body": {
+      "chat_id": "-1002",
+      "photo": "https://cdn.store/fone.jpg",
+      "caption": "🔥 <b>11.11 A maior liquida</b>\n\n<b>MÚSICA SEM FIO O DIA INTEIRO</b>\n\nFone JBL Tune 520BT\n\nDe <s>R$ 299,90</s> por <b>R$ 199,90</b> na Shopee\nhttps://promo.example.workers.dev/go/telegram-1002-p7\n\n<i>#publi · link de afiliado</i>",
+      "parse_mode": "HTML"
+    }
+  },
+  {
+    "call": "POST https://evo.test/message/sendMedia/promos",
+    "body": {
+      "number": "123@g.us",
+      "mediatype": "image",
+      "media": "https://cdn.store/fone.jpg",
+      "caption": "🔥 *11.11 A maior liquida*\n\n*MÚSICA SEM FIO O DIA INTEIRO*\n\nFone JBL Tune 520BT\n\nDe ~R$ 299,90~ por *R$ 199,90* na Shopee\nhttps://promo.example.workers.dev/go/whatsapp123gus-p7\n\n_#publi · link de afiliado_"
+    }
+  },
+  {
+    "call": "POST https://evo.test/message/sendText/promos",
+    "body": {
+      "number": "456@newsletter",
+      "text": "🔥 *11.11 A maior liquida*\n\n*MÚSICA SEM FIO O DIA INTEIRO*\n\nFone JBL Tune 520BT\n\nDe ~R$ 299,90~ por *R$ 199,90* na Shopee\nhttps://promo.example.workers.dev/go/whatsapp456newsletter-p7\n\n_#publi · link de afiliado_",
+      "linkPreview": true
+    }
+  },
+  {
+    "call": "GET https://cdn.store/fone.jpg"
+  },
+  {
+    "call": "POST https://api.x.com/2/media/upload",
+    "body": [
+      "media",
+      "media_category"
+    ]
+  },
+  {
+    "call": "POST https://api.x.com/2/tweets",
+    "body": {
+      "text": "🔥 11.11 A maior liquida\nMúsica sem fio\n\nFone JBL Tune 520BT por R$ 199,90 (-33%)\n👇 Link da oferta no primeiro comentário\n#publi #JBL #1111",
+      "media": {
+        "media_ids": [
+          "media-1"
+        ]
+      }
+    }
+  },
+  {
+    "call": "POST https://api.x.com/2/tweets",
+    "body": {
+      "text": "🛒 Link da oferta: https://promo.example.workers.dev/go/x-p7",
+      "reply": {
+        "in_reply_to_tweet_id": "tweet-5"
+      }
+    }
+  }
+]

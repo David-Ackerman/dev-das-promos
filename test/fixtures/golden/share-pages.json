@@ -1,0 +1,10 @@
+[
+  {
+    "whatsapp": "https://api.whatsapp.com/send?text=*M%C3%9ASICA%20SEM%20FIO%20O%20DIA%20INTEIRO*%0A%0AFone%20JBL%20Tune%20520BT%0A%0ADe%20~R%24%20299%2C90~%20por%20*R%24%20199%2C90*%20na%20Shopee%0Ahttps%3A%2F%2Fpromo.example.workers.dev%2Fgo%2Fabc",
+    "x": "Música sem fio\n\nFone JBL Tune 520BT por R$ 199,90 (-33%)\nhttps://promo.example.workers.dev/go/abc\n#JBL"
+  },
+  {
+    "whatsapp": "https://api.whatsapp.com/send?text=*CUPOM%20FRESQUINHO%20NA%20KABUM!*%0A%0A%F0%9F%8E%9F%EF%B8%8F%20*Cupom%20KaBuM!%3A%2010%25%20OFF*%0A%F0%9F%94%91%20C%C3%B3digo%3A%20%60TEC10%60%0A%F0%9F%9B%92%20Compras%20a%20partir%20de%20R%24%20200%2C00%20%C2%B7%20desconto%20m%C3%A1ximo%20de%20R%24%2050%2C00%0A%E2%8F%B0%20V%C3%A1lido%20at%C3%A9%2009%2F01%20%C3%A0s%2023%3A59%0A%0A%F0%9F%93%8B%20*Como%20usar*%0A1.%20Toque%20no%20link%20e%20coloque%20os%20produtos%20no%20carrinho%0A2.%20No%20pagamento%2C%20procure%20o%20campo%20%22Cupom%22%20(ou%20%22C%C3%B3digo%20de%20desconto%22)%2C%20cole%20%60TEC10%60%20e%20toque%20em%20Aplicar%0A3.%20O%20carrinho%20precisa%20ter%20pelo%20menos%20R%24%20200%2C00%0A4.%20Confira%20o%20desconto%20antes%20de%20pagar%0A%E2%80%A2%20S%C3%B3%20no%20app%0A%0A%F0%9F%91%89%20https%3A%2F%2Fpromo.example.workers.dev%2Fgo%2Fabc",
+    "x": "Cupom fresquinho\n\n🎟️ Cupom TEC10 10% OFF na KaBuM! · mín. R$ 200,00, até 09/01 23:59\nhttps://promo.example.workers.dev/go/abc"
+  }
+]

@@ -1,0 +1,32 @@
+[
+  {
+    "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "authorization": "Bearer gm",
+    "body": {
+      "model": "gemini-flash-latest",
+      "temperature": 0,
+      "max_tokens": 800,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You review the product photo of an online deal before it is posted.\nAnswer ONLY with JSON: {\"white_background\": boolean, \"too_much_text\": boolean, \"scene\": string}\n- \"white_background\": true if the product sits on a plain white / very light solid studio background (typical marketplace photo).\n- \"too_much_text\": true if big text, banners, badges, prices, stickers or an infographic/collage cover a noticeable part of the image (a small brand logo on the product itself does not count).\n- \"scene\": a short English description of the realistic place where this product is typically used, e.g. \"modern kitchen countertop\", \"home office desk\", \"gamer desk setup with RGB lights\", \"living room sofa\", \"bathroom sink\", \"city street\"."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Product: Fone de Ouvido Bluetooth JBL Tune 520BT Preto"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/jpeg;base64,AQIDBA=="
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
