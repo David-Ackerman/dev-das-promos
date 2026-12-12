@@ -1,7 +1,8 @@
-import { generateCaption, resolveModel, type Caption, type CaptionOptions, type ModelEntry } from "./ai.ts";
+import { generateCaption, type Caption, type CaptionOptions } from "./ai.ts";
+import { chat } from "./ai/client.ts";
 import type { Config } from "./config.ts";
 import type { Candidate } from "./types.ts";
-import { brl, errorMessage, truncate } from "./util.ts";
+import { brl, truncate } from "./util.ts";
 
 /**
  * A second AI that checks the first one's work:
@@ -39,47 +40,31 @@ Para cada produto numerado, responda:
 
 Responda APENAS com JSON: {"itens": [{"n": 1, "ok": true, "tema": "..."}, ...]}`;
 
-type ChatMessage = { content?: string | { text?: string }[] | null; reasoning?: string | null; reasoning_content?: string | null };
-
-/** Asks the models in order for a JSON answer; the first one that gives a usable object wins. */
+/** Asks the models in order for a JSON answer, each one once; the first one that gives a usable object wins. */
 async function askJson(
   cfg: Config["ai"],
+  task: string,
   system: string,
   user: string,
   opts: { perModelMs?: number; budgetMs?: number; maxTokens?: number; usable: (o: Record<string, unknown>) => boolean },
 ): Promise<Record<string, unknown> | undefined> {
-  const entries: ModelEntry[] = cfg.models.map((m) => resolveModel(cfg, m)).filter((e) => e.apiKey);
-  const deadline = Date.now() + (opts.budgetMs ?? 40_000);
-  for (const entry of entries) {
-    const left = deadline - Date.now();
-    if (left < 2_000) break;
-    try {
-      const res = await fetch(`${entry.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${entry.apiKey}`, "X-Title": "das-promos" },
-        body: JSON.stringify({
-          model: entry.model,
-          temperature: 0.2,
-          max_tokens: opts.maxTokens ?? 1500,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-        }),
-        signal: AbortSignal.timeout(Math.min(left, opts.perModelMs ?? 20_000)),
-      });
-      const body = (await res.json().catch(() => ({}))) as { choices?: { message?: ChatMessage }[] };
-      if (!res.ok) continue;
-      const msg = body.choices?.[0]?.message;
-      const content = Array.isArray(msg?.content) ? msg.content.map((p) => p.text ?? "").join("") : (msg?.content ?? "");
-      for (const text of [content, msg?.reasoning ?? "", msg?.reasoning_content ?? ""]) {
-        const obj = lastJsonObject(text.replace(/<think>[\s\S]*?<\/think>/gi, ""));
-        if (obj && opts.usable(obj)) return obj;
-      }
-    } catch (error) {
-      console.warn(`review: ${entry.label}: ${errorMessage(error)}`);
-    }
-  }
+  const result = await chat(cfg, {
+    task,
+    models: cfg.models,
+    system,
+    user,
+    temperature: 0.2,
+    maxTokens: opts.maxTokens ?? 1500,
+    budgetMs: opts.budgetMs ?? 40_000,
+    perModelMs: opts.perModelMs ?? 20_000,
+    busyRetries: [],
+    parse: (text) => {
+      const obj = lastJsonObject(text);
+      return obj && opts.usable(obj) ? obj : undefined;
+    },
+  });
+  if (result.ok) return result.out;
+  if (result.errors.length) console.warn(`${task}: ${result.errors.join(" | ")}`);
   return undefined;
 }
 
@@ -108,7 +93,7 @@ function priceFacts(c: Candidate): string {
 /** undefined = no model answered (the caption is let through). */
 export async function reviewCaption(cfg: Config["ai"], c: Candidate, caption: string): Promise<Review | undefined> {
   const user = `Produto: ${c.title}\nPreço: ${priceFacts(c)}\nChamada: "${caption}"`;
-  const obj = await askJson(cfg, REVIEW_PROMPT, user, { usable: (o) => typeof o.ok === "boolean", maxTokens: 800 });
+  const obj = await askJson(cfg, "review", REVIEW_PROMPT, user, { usable: (o) => typeof o.ok === "boolean", maxTokens: 800 });
   if (!obj) return undefined;
   const reason = typeof obj.motivo === "string" ? truncate(obj.motivo.trim(), 160) : "";
   return obj.ok === true ? { ok: true, reason: "" } : { ok: false, reason: reason || "não soou natural" };
@@ -152,7 +137,7 @@ export interface NicheVerdict {
 export async function nicheFit(cfg: Config["ai"], items: Candidate[]): Promise<NicheVerdict[] | undefined> {
   if (!cfg.niche || !items.length) return undefined;
   const list = items.map((c, i) => `${i + 1}. ${truncate(c.title, 120)} — ${brl(c.priceCents)}`).join("\n");
-  const obj = await askJson(cfg, NICHE_PROMPT.replace("{NICHE}", cfg.niche), list, {
+  const obj = await askJson(cfg, "niche", NICHE_PROMPT.replace("{NICHE}", cfg.niche), list, {
     usable: (o) => Array.isArray(o.itens),
     maxTokens: 4000,
     perModelMs: 40_000,

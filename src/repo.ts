@@ -1,3 +1,4 @@
+import type { AiCall } from "./ai/client.ts";
 import type { Db } from "./db.ts";
 import type { SiteDeal } from "./site.ts";
 import type { Candidate, Channel, Coupon, Marketplace, PostRow } from "./types.ts";
@@ -771,6 +772,37 @@ export async function recordXUsage(db: Db, postId: number, kind: "post" | "reply
   await db.query(`INSERT INTO x_usage (post_id, kind, cost_usd) VALUES ($1, $2, $3)`, [postId, kind, costUsd]);
 }
 
+/** One row per AI call; see migrations/015_ai_calls.sql. */
+export async function recordAiCall(db: Db, c: AiCall & { runtime: string }): Promise<void> {
+  await db.query(
+    `INSERT INTO ai_calls (task, model, ms, outcome, runtime, post_id, attempts) VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb)`,
+    [c.task, c.model, c.ms, c.outcome, c.runtime, c.postId ?? null, JSON.stringify(c.attempts)],
+  );
+}
+
+export interface AiUsage {
+  task: string;
+  model: string;
+  calls: number;
+  ok: number;
+  p50_ms: number;
+  p90_ms: number;
+}
+
+/** Every try of every model, per task: how often it delivered, and how fast. */
+export async function aiUsage(db: Db, days: number): Promise<AiUsage[]> {
+  return db.query<AiUsage>(
+    `SELECT c.task, a.model, count(*)::int AS calls,
+            count(*) FILTER (WHERE a.outcome = 'ok')::int AS ok,
+            round(percentile_cont(0.5) WITHIN GROUP (ORDER BY a.ms))::int AS p50_ms,
+            round(percentile_cont(0.9) WITHIN GROUP (ORDER BY a.ms))::int AS p90_ms
+     FROM ai_calls c CROSS JOIN LATERAL jsonb_to_recordset(c.attempts) AS a(model text, ms int, outcome text)
+     WHERE c.at > now() - make_interval(days => $1::int)
+     GROUP BY c.task, a.model ORDER BY c.task, calls DESC LIMIT 20`,
+    [days],
+  );
+}
+
 export async function recordJoin(db: Db, chatId: string, userHash: string, linkName: string): Promise<void> {
   await db.query(`INSERT INTO member_joins (chat_id, user_hash, link_name) VALUES ($1, $2, $3)`, [chatId, userHash, linkName]);
 }
@@ -899,6 +931,8 @@ export interface Stats {
    * joins at least 7 days old, how many were still in the group 7 days later.
    */
   joins: { link_name: string; joins: number; leaves: number; stayed7: number; old7: number }[];
+  /** AI models per task in the period. */
+  ai: AiUsage[];
 }
 
 export async function getStats(db: Db, days: number): Promise<Stats> {
@@ -971,6 +1005,7 @@ export async function getStats(db: Db, days: number): Promise<Stats> {
     bestHours,
     siteViews,
     joins,
+    ai: await aiUsage(db, days),
     x: await xUsage(db),
     posts: posts ?? { published: 0, declined: 0, pending: 0 },
     byChannel,

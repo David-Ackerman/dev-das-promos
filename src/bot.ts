@@ -140,12 +140,15 @@ async function aiBusyFallback(cfg: Config, error: string): Promise<void> {
 export async function regenerateCaption(cfg: Config, db: Db, post: PostRow): Promise<void> {
   const caption = await generateCaption(cfg.ai, candidateFromPost(post), post.caption, {
     recent: (await recentCaptions(db)).filter((c) => c !== post.caption),
+    postId: post.id,
   });
   await updateCaption(db, post.id, caption.caption, caption.short, caption.model, caption.hashtag, caption.name);
   const fresh = (await getPost(db, post.id)) as PostRow;
   await updatePreview(cfg, fresh, undefined, pendingKeyboard(fresh, cfg));
   if (caption.error) await aiBusyFallback(cfg, caption.error);
 }
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1).replace(".", ",")}s`;
 
 export function formatStats(s: Awaited<ReturnType<typeof getStats>>, xBudgetUsd?: number): string {
   const lines = [
@@ -205,6 +208,16 @@ export function formatStats(s: Awaited<ReturnType<typeof getStats>>, xBudgetUsd?
           (p, i) => `${i + 1}. ${escapeHtml(truncate(p.title, 50))} — ${p.clicks} cliques (${p.marketplace}, -${p.discount_pct}%)`,
         )
       : ["—"]),
+    ...(s.ai.length
+      ? [
+          "",
+          "<b>IA</b> (por tarefa e modelo; tempo mediano / p90)",
+          ...s.ai.map(
+            (a) =>
+              `• ${a.task} ${escapeHtml(a.model)}: ${a.calls}×, ${Math.round((a.ok / a.calls) * 100)}% ok, ${seconds(a.p50_ms)} / ${seconds(a.p90_ms)}`,
+          ),
+        ]
+      : []),
   ];
   return lines.join("\n");
 }

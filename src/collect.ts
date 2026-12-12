@@ -1,3 +1,4 @@
+import { createTimer, duration } from "./timing.ts";
 import { candidateFromPost, generateCaption, SEARCH_CAPTION } from "./ai.ts";
 import { ensureWhatsAppConnected, relinkMessage } from "./publishers/whatsapp.ts";
 import { approvePost, autoApproveOk, flagEndedDeals } from "./publish.ts";
@@ -10,7 +11,7 @@ import { fetchAmazonCandidates } from "./providers/amazon.ts";
 import { fetchAmazonScrapedCandidates } from "./providers/amazon-scrape.ts";
 import { fetchShopeeCandidates, shopeeAffiliateLink } from "./providers/shopee.ts";
 import { limitedCategory, productFamily, productKind, qualityProblem, topicsForRun } from "./quality.ts";
-import { ADMIN_CAPTION_MINUTES, NEEDS_ADMIN, nicheFit, writeReviewedCaption } from "./review.ts";
+import { ADMIN_CAPTION_MINUTES, NEEDS_ADMIN, nicheFit, reviewCaption, writeReviewedCaption } from "./review.ts";
 import {
   createPost,
   dbNow,
@@ -143,7 +144,7 @@ export function shouldAutoApprove(cfg: Config, post: PostRow): boolean {
 export async function healTemplateCaptions(cfg: Config, db: Db, log: (msg: string) => void, limit = 4): Promise<number> {
   let healed = 0;
   for (const post of await pendingTemplatePosts(db, limit)) {
-    const caption = await generateCaption(cfg.ai, candidateFromPost(post), post.caption, { ...SEARCH_CAPTION, recent: await recentCaptions(db) });
+    const caption = await generateCaption(cfg.ai, candidateFromPost(post), post.caption, { ...SEARCH_CAPTION, recent: await recentCaptions(db), postId: post.id });
     if (caption.model === "template") continue;
     await updateCaption(db, post.id, caption.caption, caption.short, caption.model, caption.hashtag, caption.name);
     const fresh = await getPost(db, post.id);
@@ -174,7 +175,9 @@ export async function runCollect(
 ): Promise<CollectResult> {
   const log = deps.log ?? console.log;
   const result: CollectResult = { found: 0, previews: 0, autoApproved: 0, expired: 0, ended: 0, healed: 0, errors: [] };
+  const timer = createTimer();
 
+  const housekept = timer.start("housekeeping");
   if (!opts.dryRun) {
     for (const post of await expireStalePending(db, cfg.selection.pendingTtlHours)) {
       result.expired++;
@@ -201,6 +204,7 @@ export async function runCollect(
     if (state !== "open") result.errors.push(`${relinkMessage(cfg.whatsapp.evolution)} (estado: ${state})`);
     else log("WhatsApp (Evolution): connected");
   }
+  housekept();
 
   const candidates: Candidate[] = [];
   const sources: [string, () => Promise<Candidate[]>][] = [];
@@ -225,7 +229,7 @@ export async function runCollect(
 
   for (const [name, fetchFn] of sources) {
     try {
-      const found = await fetchFn();
+      const found = await timer.run(name, fetchFn);
       log(`${name}: ${found.length} offers`);
       candidates.push(...found);
     } catch (error) {
@@ -235,6 +239,7 @@ export async function runCollect(
   }
   result.found = candidates.length;
 
+  const ranked = timer.start("ranking");
   // Remember every product/price we saw (price history), and skip recent ones.
   const productIds = new Map<string, number>();
   let used = new Set<number>();
@@ -288,7 +293,8 @@ export async function runCollect(
   let picks = pickCandidates(candidates, { ...base, limit, limits: [perTopic, perRunKind, perDayFamily, ...categoryLimits] });
   // An AI looks at a shortlist: off-theme items go, and at most 2 per theme (mug + coffee maker + kettle = one theme).
   const shortlist = pickCandidates(candidates, { ...base, limit: Math.max(limit * 3, 30) });
-  const verdicts = await nicheFit(cfg.ai, shortlist).catch(() => undefined);
+  ranked();
+  const verdicts = await timer.run("niche", () => nicheFit(cfg.ai, shortlist)).catch(() => undefined);
   if (verdicts) {
     const theme = new Map(shortlist.map((c, i) => [c, verdicts[i]!.theme]));
     const fitting = shortlist.filter((_, i) => verdicts[i]!.ok);
@@ -318,27 +324,33 @@ export async function runCollect(
   const needsAdmin: string[] = [];
   // The channel's latest lines plus this batch's: every new caption must be different from them.
   const recent = opts.dryRun ? [] : await recentCaptions(db);
+  const timedAi = {
+    generate: (...args: Parameters<typeof generateCaption>) => timer.run("captions", () => generateCaption(...args)),
+    review: (...args: Parameters<typeof reviewCaption>) => timer.run("reviews", () => reviewCaption(...args)),
+  };
   for (const c of picks) {
     try {
       const ref = randomCode(10);
-      const image = await decideImage(
-        cfg.ai,
-        cfg.images,
-        { title: c.title, imageUrl: c.imageUrl, marketplace: c.marketplace },
-        {
-          generatedToday: () => (opts.dryRun ? Promise.resolve(0) : generatedImagesToday(db)),
-          paidThisMonth: () => paidImageSpendThisMonth(db),
-          record: (model, costUsd) => recordImageUsage(db, model, costUsd),
-          tools: deps.imageTools,
-          log,
-        },
-        { dryRun: opts.dryRun },
+      const image = await timer.run("photos", () =>
+        decideImage(
+          cfg.ai,
+          cfg.images,
+          { title: c.title, imageUrl: c.imageUrl, marketplace: c.marketplace },
+          {
+            generatedToday: () => (opts.dryRun ? Promise.resolve(0) : generatedImagesToday(db)),
+            paidThisMonth: () => paidImageSpendThisMonth(db),
+            record: (model, costUsd) => recordImageUsage(db, model, costUsd),
+            tools: deps.imageTools,
+            log,
+          },
+          { dryRun: opts.dryRun },
+        ),
       );
       if (image.kind === "unusable") {
         log(`Skipped ${c.externalId}: ${image.note}`);
         continue;
       }
-      const reviewed = await writeReviewedCaption(cfg.ai, c, { ...SEARCH_CAPTION, recent });
+      const reviewed = await writeReviewedCaption(cfg.ai, c, { ...SEARCH_CAPTION, recent }, timedAi);
       const caption = reviewed.needsAdmin ? { ...reviewed.caption, model: NEEDS_ADMIN } : reviewed.caption;
       recent.unshift(caption.caption);
       aiError ||= caption.error ?? "";
@@ -375,7 +387,7 @@ export async function runCollect(
       });
       let shown: PostRow;
       try {
-        shown = await sendPreview(cfg, db, post, image);
+        shown = await timer.run("previews", () => sendPreview(cfg, db, post, image));
       } catch (error) {
         // Nobody can approve a preview that never arrived; don't leave it pending.
         await transition(db, post.id, "pending", "failed");
@@ -409,6 +421,7 @@ export async function runCollect(
 
   if (aiError) result.errors.push(`IA falhou, usei texto padrão: ${aiError}`);
 
+  log(`⏱️ ${duration(timer.total())}: ${timer.breakdown()}`);
   if (!opts.dryRun) {
     const msg = [
       result.previews === 0
@@ -418,6 +431,8 @@ export async function runCollect(
           "\nAs aprovadas saem espalhadas até a próxima busca.",
       ...needsAdmin.map((l) => escapeHtml(l)),
       ...result.errors.map((e) => `⚠️ ${escapeHtml(e)}`),
+      `⏱️ ${duration(timer.total())} · lojas ${duration(timer.of(...sources.map(([name]) => name)))}` +
+        ` · IA ${duration(timer.of("niche", "photos", "captions", "reviews"))} · prévias ${duration(timer.of("previews"))}`,
     ]
       .filter(Boolean)
       .join("\n");

@@ -1,3 +1,4 @@
+import { trackAiCalls } from "./ai/track.ts";
 import { handleUpdate, type TgUpdate, triggerCollect } from "./bot.ts";
 import { activeCampaign, type Config, type Env } from "./config.ts";
 import type { Db } from "./db.ts";
@@ -206,7 +207,8 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
         const update = (await request.json().catch(() => undefined)) as TgUpdate | undefined;
         if (!update || typeof update !== "object") return new Response("bad request", { status: 400 });
         // Answer Telegram right away; do the work in the background.
-        ctx.waitUntil(handleUpdate(cfg, db, update));
+        const tracked = trackAiCalls(cfg, db, "worker", (saving) => ctx.waitUntil(saving));
+        ctx.waitUntil(handleUpdate(tracked.cfg, db, update));
         return new Response("ok");
       }
 

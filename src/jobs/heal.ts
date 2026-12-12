@@ -1,6 +1,7 @@
 // Run by .github/workflows/heal.yml, which the Worker starts when every AI model
 // was busy within its ~30s window (🔄 button, links sent to the bot). Here there
 // is time to wait for the models: previews still on the stock text get an AI one.
+import { trackAiCalls } from "../ai/track.ts";
 import { healTemplateCaptions } from "../collect.ts";
 import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
@@ -8,8 +9,9 @@ import { pendingTemplatePosts } from "../repo.ts";
 import { sendText } from "../telegram.ts";
 import { escapeHtml, truncate } from "../util.ts";
 
-const cfg = loadConfig(process.env);
-const db = createNodeDb(cfg.databaseUrl);
+const settings = loadConfig(process.env);
+const db = createNodeDb(settings.databaseUrl);
+const { cfg, flush } = trackAiCalls(settings, db, "jobs");
 try {
   const healed = await healTemplateCaptions(cfg, db, console.log);
   const left = await pendingTemplatePosts(db, 10);
@@ -24,5 +26,6 @@ try {
     );
   }
 } finally {
+  await flush();
   await db.close();
 }

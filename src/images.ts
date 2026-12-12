@@ -1,4 +1,4 @@
-import { resolveModel } from "./ai.ts";
+import { chat } from "./ai/client.ts";
 import type { AiConfig, ImageConfig } from "./config.ts";
 import { bestImageUrl } from "./publishers/x.ts";
 import type { UploadedImage } from "./telegram.ts";
@@ -90,37 +90,25 @@ export function parsePhotoCheck(raw: string): PhotoCheck {
   };
 }
 
-/** Asks a vision model (OpenAI-compatible chat with an image) what the photo looks like. */
+/** Asks a vision model (OpenAI-compatible chat with an image) what the photo looks like. Throws when it can't tell. */
 export async function checkPhoto(ai: AiConfig, model: string, photo: UploadedImage, title: string): Promise<PhotoCheck> {
-  const entry = resolveModel(ai, model);
-  if (!entry.apiKey) throw new Error(`no API key for ${model}`);
-  const res = await fetch(`${entry.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${entry.apiKey}` },
-    body: JSON.stringify({
-      model: entry.model,
-      temperature: 0,
-      max_tokens: 800,
-      messages: [
-        { role: "system", content: CHECK_PROMPT },
-        {
-          role: "user",
-          content: [
-            { type: "text", text: `Product: ${title}` },
-            { type: "image_url", image_url: { url: `data:${photo.mime};base64,${toBase64(photo.bytes)}` } },
-          ],
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(45_000),
+  const result = await chat(ai, {
+    task: "photo-check",
+    models: [model],
+    system: CHECK_PROMPT,
+    user: [
+      { type: "text", text: `Product: ${title}` },
+      { type: "image", mime: photo.mime, base64: toBase64(photo.bytes) },
+    ],
+    temperature: 0,
+    maxTokens: 800,
+    budgetMs: 45_000,
+    perModelMs: 45_000,
+    busyRetries: [],
+    parse: (text, source) => (source === "content" ? parsePhotoCheck(text) : undefined),
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    choices?: { message?: { content?: string | { text?: string }[] } }[];
-    error?: { message?: string };
-  };
-  if (!res.ok) throw new Error(`${model}: HTTP ${res.status} ${body.error?.message ?? ""}`.trim());
-  const content = body.choices?.[0]?.message?.content;
-  return parsePhotoCheck(Array.isArray(content) ? content.map((p) => p.text ?? "").join("") : (content ?? ""));
+  if (!result.ok) throw new Error(result.errors.join(" | "));
+  return result.out;
 }
 
 export function scenePrompt(title: string, scene: string): string {

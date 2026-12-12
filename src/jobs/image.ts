@@ -2,6 +2,7 @@
 // .github/workflows/image.yml when the admin taps 🖼️ Nova imagem (force) or
 // sends a product link to the bot (auto: only white-background / text-heavy
 // photos are replaced). Swaps the preview's photo for an AI scene.
+import { trackAiCalls } from "../ai/track.ts";
 import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
 import { decideImage } from "../images.ts";
@@ -20,8 +21,9 @@ const postId = Number(arg("--post") ?? process.env.POST_ID);
 const mode = (arg("--mode") ?? process.env.IMAGE_JOB_MODE ?? "force") === "auto" ? "auto" : "force";
 if (!Number.isInteger(postId) || postId <= 0) throw new Error("Usage: node src/jobs/image.ts --post <id> [--mode force|auto]");
 
-const cfg = loadConfig(process.env);
-const db = createNodeDb(cfg.databaseUrl);
+const settings = loadConfig(process.env);
+const db = createNodeDb(settings.databaseUrl);
+const { cfg, flush } = trackAiCalls(settings, db, "jobs");
 const tell = (html: string) => sendText(cfg.telegram.botToken, cfg.telegram.adminChatId, html).catch(() => {});
 try {
   const post = await getPost(db, postId);
@@ -62,5 +64,6 @@ try {
   await tell(`⚠️ Não consegui trocar a imagem do #${postId}: ${escapeHtml(errorMessage(error))}`);
   throw error;
 } finally {
+  await flush();
   await db.close();
 }
