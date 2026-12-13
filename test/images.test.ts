@@ -9,7 +9,7 @@ import { createNodeDb } from "../src/db-node.ts";
 import { createHandler } from "../src/http.ts";
 import { decideImage, fromBase64, parsePhotoCheck, scenePrompt, toBase64 } from "../src/images.ts";
 import { migrate } from "../src/migrate.ts";
-import { sendPreview } from "../src/preview.ts";
+import { sendPreview, UPLOAD_RETRY } from "../src/preview.ts";
 import { postImageFileId, setPostImage } from "../src/repo.ts";
 import type { Candidate, PostRow } from "../src/types.ts";
 import { type Call, mockFetch, testConfig } from "./helpers.ts";
@@ -172,6 +172,40 @@ describe("picture with the price on it", () => {
   });
   it("uses the one without the price when the second upload fails", async () => {
     assert.deepEqual(await run(() => new Response('{"ok":false}', { status: 400 })), ["plain", null, null]);
+  });
+
+  /** sendPreview when the first `failures` uploads drop: what was called, and the error it ended with. */
+  const upload = async (failures: number) => {
+    const delays = UPLOAD_RETRY.delaysMs;
+    UPLOAD_RETRY.delaysMs = [0, 0];
+    let tries = 0;
+    const f = mockFetch([
+      ["sendPhoto", () => {
+        if (++tries <= failures) throw new TypeError("fetch failed");
+        return { ok: true, result: { message_id: 5, photo: [{ file_id: "plain", width: 1080 }] } };
+      }],
+      ["editMessageMedia", () => ({ ok: true, result: { message_id: 5, photo: [{ file_id: "priced", width: 1080 }] } })],
+    ]);
+    try {
+      await sendPreview(testConfig(), { query: async <T>() => [] as T[] }, { ...post, image_url: "https://cdn.store/white.jpg" }, image);
+      return { calls: f.calls, error: "" };
+    } catch (error) {
+      return { calls: f.calls, error: (error as Error).message };
+    } finally {
+      f.restore();
+      UPLOAD_RETRY.delaysMs = delays;
+    }
+  };
+  it("tries a dropped upload again", async () => {
+    const { calls, error } = await upload(2);
+    assert.equal(error, "");
+    assert.equal(calls.filter((c) => c.url.includes("sendPhoto")).length, 3);
+  });
+  it("gives up rather than show the store photo it replaces", async () => {
+    const { calls, error } = await upload(3);
+    assert.match(error, /não consegui enviar a imagem ao Telegram: fetch failed/);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every((c) => c.body instanceof FormData), "only our own picture was ever sent");
   });
 });
 

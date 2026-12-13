@@ -101,6 +101,25 @@ function previewHeader(post: PostRow): string | undefined {
     : undefined;
 }
 
+/** Waits between tries of a photo upload. An object, so tests don't have to wait. */
+export const UPLOAD_RETRY = { delaysMs: [2_000, 5_000] };
+
+/** Uploads are tried again: a dropped connection mustn't cost the picture. */
+async function retryUpload<T>(upload: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await upload();
+    } catch (error) {
+      const { message, cause } = error as Error;
+      const why = cause instanceof Error ? `${message} (${cause.message})` : message;
+      const wait = UPLOAD_RETRY.delaysMs[attempt];
+      if (wait === undefined) throw new Error(why);
+      console.warn(`photo upload failed, trying again: ${why}`);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
 /**
  * Puts a new photo on a preview (an AI scene upload, or the store photo URL).
  * A preview that went out as text can't get a photo by editing, so it's sent
@@ -149,7 +168,7 @@ async function addPricedPhoto(cfg: Config, chatId: string, messageId: number, im
  * preview (that's how Telegram gives each a file_id), the one with the price last.
  */
 export async function swapPreviewImage(cfg: Config, db: Db, post: PostRow, image: Generated): Promise<{ fileId: string; priced?: PricedFile }> {
-  const fileId = await swapPreviewPhoto(cfg, db, post, image.priced?.plain ?? image.image);
+  const fileId = await retryUpload(() => swapPreviewPhoto(cfg, db, post, image.priced?.plain ?? image.image));
   if (!fileId) throw new Error("Telegram didn't return the photo");
   if (!image.priced) return { fileId };
   const fresh = await getPost(db, post.id); // the preview may be a new message now
@@ -196,26 +215,27 @@ export function postImageUrl(cfg: Config, postId: number): string {
 }
 
 /**
- * Sends the preview. With an AI scene (`image`), the photo is uploaded with
- * it and kept in Telegram; the post then uses /img/<id> everywhere.
+ * Sends the preview. With a picture of ours (`image`), the photo is uploaded with
+ * it and kept in Telegram; the post then uses /img/<id> everywhere. Throws when
+ * the upload keeps failing: the store photo it replaces must not go out instead.
  */
 export async function sendPreview(cfg: Config, db: Db, post: PostRow, image?: ImageDecision): Promise<PostRow> {
   if (image?.kind === "generated") {
     const withNote = { ...post, image_source: "generated", image_note: image.note };
-    try {
-      const { botToken, adminChatId } = cfg.telegram;
-      const html = previewHtml(cfg, withNote);
-      const keyboard = pendingKeyboard(withNote, cfg);
-      const { messageId, fileId } = await sendPhotoFile(botToken, adminChatId, image.priced?.plain ?? image.image, html, keyboard);
-      const files = image.priced ? await addPricedPhoto(cfg, adminChatId, messageId, image, fileId, html, keyboard) : { fileId };
-      await setPostImage(db, post.id, { url: postImageUrl(cfg, post.id), ...files, source: "generated", note: image.note });
-      await setPreview(db, post.id, cfg.telegram.adminChatId, messageId, true);
-      return { ...withNote, image_url: postImageUrl(cfg, post.id) };
-    } catch (error) {
-      console.warn(`AI image upload failed, using the store photo: ${(error as Error).message}`);
-    }
+    const { botToken, adminChatId } = cfg.telegram;
+    const html = previewHtml(cfg, withNote);
+    const keyboard = pendingKeyboard(withNote, cfg);
+    const { messageId, fileId } = await retryUpload(() => sendPhotoFile(botToken, adminChatId, image.priced?.plain ?? image.image, html, keyboard)).catch(
+      (error) => {
+        throw new Error(`não consegui enviar a imagem ao Telegram: ${(error as Error).message}`);
+      },
+    );
+    const files = image.priced ? await addPricedPhoto(cfg, adminChatId, messageId, image, fileId, html, keyboard) : { fileId };
+    await setPostImage(db, post.id, { url: postImageUrl(cfg, post.id), ...files, source: "generated", note: image.note });
+    await setPreview(db, post.id, adminChatId, messageId, true);
+    return { ...withNote, image_url: postImageUrl(cfg, post.id) };
   }
-  const note = image && image.kind !== "generated" ? image.note : undefined;
+  const note = image?.note;
   if (note) await setPostImage(db, post.id, null, note);
   const shown = { ...post, image_note: note ?? null };
   const { messageId, hasPhoto } = await sendPost(
