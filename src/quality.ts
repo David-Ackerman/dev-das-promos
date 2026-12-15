@@ -1,3 +1,4 @@
+import { categoryBySlug, categoryOf, categorySearchTerm } from "./categories.ts";
 import type { Candidate } from "./types.ts";
 import { hasAnyWord, normalizeWords } from "./util.ts";
 
@@ -168,6 +169,20 @@ export const DEFAULT_TOPICS = [
   // everyday tech
   "smartwatch", "power bank", "carregador anker", "echo dot alexa", "tablet", "notebook", "kit chaves de precisão",
 ];
+
+/**
+ * The groups' poll winner (`slug`, applied by the admin) shows up in every run: unless a
+ * topic of that category is already there, the last one gives way to one of the pool's
+ * topics of that category (a different one each run), or to the category's own word.
+ */
+export function nudgeTopics(topics: string[], pool: string[], slug: string | undefined, now = Date.now(), offset = 0): string[] {
+  const category = slug ? categoryBySlug(slug) : undefined;
+  if (!category || topics.some((t) => categoryOf(t)?.slug === category.slug)) return topics;
+  const own = [...new Set(pool.map((t) => t.trim()).filter((t) => t && categoryOf(t)?.slug === category.slug))];
+  const slot = Math.floor(now / (6 * 3600_000)) + offset;
+  const pick = own.length ? own[slot % own.length]! : categorySearchTerm(category);
+  return topics.length ? [...topics.slice(0, -1), pick] : [pick];
+}
 
 /** A few topics per run, different every run (the 6-hour slot is the seed); `offset` gives each store its own slice. */
 export function topicsForRun(pool: string[], count: number, now = Date.now(), offset = 0): string[] {

@@ -1,3 +1,4 @@
+import { CATEGORIES, type Category, categoryOf, categoryPath } from "./categories.ts";
 import { activeCampaign, type Config } from "./config.ts";
 import type { DealDetail } from "./repo.ts";
 import { discountLabel, limitsLine, validityLabel } from "./coupon.ts";
@@ -10,7 +11,9 @@ import { brl, escapeHtml, truncate } from "./util.ts";
  *  - GET / and /ofertas: what was published in the last days, each with its own
  *    /go link (channel "web") so /stats counts the clicks;
  *  - GET /oferta/:id-:slug: one deal with its price history and Product
- *    structured data, the page search engines and AI assistants link to.
+ *    structured data, the page search engines and AI assistants link to;
+ *  - GET /categoria/:slug: the live deals of one category (src/categories.ts)
+ *    and the recent ones with their price history.
  */
 export interface SiteDeal {
   id: number;
@@ -168,6 +171,8 @@ interface Head {
   imageSize?: [number, number];
   type: "website" | "product";
   extra?: string;
+  /** Keep out of search results (an empty category page is thin content). */
+  noindex?: boolean;
 }
 
 /** Sale-day strip on top of every page, while a campaign is on. */
@@ -185,7 +190,7 @@ function page(cfg: Config, h: Head, body: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(h.title)}</title>
 <meta name="description" content="${attr(h.description)}">
-<link rel="canonical" href="${attr(h.canonical)}">
+<link rel="canonical" href="${attr(h.canonical)}">${h.noindex ? '\n<meta name="robots" content="noindex, follow">' : ""}
 <link rel="alternate" type="application/rss+xml" title="${attr(cfg.site.name)}" href="/feed.xml">
 <meta property="og:site_name" content="${attr(cfg.site.name)}">
 <meta property="og:locale" content="pt_BR">
@@ -204,6 +209,7 @@ ${campaignBar(cfg)}${body}
 <footer>
   <p>#publi · Os links são de afiliado: podemos ganhar uma comissão quando você compra, sem custo a mais para você.
   Preços e estoque podem mudar a qualquer momento; confira na loja antes de comprar.</p>
+  <p>Categorias: ${CATEGORIES.map((c) => `<a href="${categoryPath(c)}">${escapeHtml(c.name)}</a>`).join(" · ")}</p>
   <p><a href="/">Ofertas de hoje</a> · <a href="/feed.xml">Feed RSS</a> · <a href="/llms.txt">Para IAs e agentes (MCP)</a> · <a href="/privacidade">Privacidade</a></p>
 </footer>
 ${sticky ? `<nav class="sticky" aria-label="Entrar no grupo">${sticky}</nav>` : ""}
@@ -257,6 +263,7 @@ export function sitePage(cfg: Config, deals: SiteDeal[], coupons: SiteCoupon[] =
   <p>${escapeHtml(description)}</p>
   <p class="trust">✔️ Checamos o histórico de preço antes de postar · oferta esgotada sai daqui · links de afiliado (#publi)</p>
   ${join ? `<nav class="links">${join}</nav>` : ""}
+  ${categoryNav()}
 </header>
 ${coupons.length ? `<section class="coupons" aria-label="Cupons ativos"><h2>🎟️ Cupons ativos</h2><div class="clist">${coupons.map((c) => couponCard(cfg, c)).join("\n")}</div></section>` : ""}
 <main>
@@ -347,6 +354,7 @@ export function dealPage(
   const price = brl(d.price_cents);
   const title = d.live ? `${truncate(d.title, 70)} por ${price} ${inStore(store)}` : `${truncate(d.title, 70)}: histórico de preço`;
   const facts = historyFacts(d, history);
+  const category = categoryOf(d.title);
   const description = truncate(
     d.live
       ? `${d.title} por ${price}${d.discount_pct > 0 ? ` (-${d.discount_pct}%)` : ""} ${inStore(store)}. ${facts[0] ?? ""}`
@@ -379,7 +387,8 @@ export function dealPage(
       "@type": "BreadcrumbList",
       itemListElement: [
         { "@type": "ListItem", position: 1, name: cfg.site.name, item: `${cfg.publicBaseUrl}/` },
-        { "@type": "ListItem", position: 2, name: truncate(d.title, 80), item: url },
+        ...(category ? [{ "@type": "ListItem", position: 2, name: category.name, item: `${cfg.publicBaseUrl}${categoryPath(category)}` }] : []),
+        { "@type": "ListItem", position: category ? 3 : 2, name: truncate(d.title, 80), item: url },
       ],
     },
   ]);
@@ -392,7 +401,7 @@ export function dealPage(
     cfg,
     { title: `${title} · ${cfg.site.name}`, description, canonical: url, image, type: "product", extra: meta },
     `<div class="wrap">
-<nav class="top"><a href="/">← <b>${escapeHtml(cfg.site.name)}</b></a><a href="/">Todas as ofertas de hoje</a></nav>
+<nav class="top"><a href="/">← <b>${escapeHtml(cfg.site.name)}</b></a>${category ? `<a href="${categoryPath(category)}">Mais ofertas de ${escapeHtml(category.name)}</a>` : `<a href="/">Todas as ofertas de hoje</a>`}</nav>
 <article class="detail">
   ${d.image_url ? `<img src="${attr(d.image_url)}" alt="${attr(truncate(d.title, 120))}" width="480" height="480">` : `<div class="noimg">🛍️</div>`}
   <div>
@@ -412,6 +421,76 @@ export function dealPage(
 </section>
 ${join ? `<section class="box"><h2>Receba ofertas assim primeiro</h2><p class="joke">A gente checa o histórico de preço antes de postar. Desconto fake não passa.</p><nav class="links">${join}</nav></section>` : ""}
 ${more.length ? `<section><h2 style="margin:20px 0 4px">${more.some((m) => (m.shared ?? 0) > 0) ? "Produtos parecidos" : "Mais ofertas de hoje"}</h2><div class="more">${more.map((m) => card(cfg, m)).join("\n")}</div></section>` : ""}
+</div>`,
+  );
+}
+
+/** Chips to every category page: on the home page, and on each category page (current one marked). */
+function categoryNav(current?: Category): string {
+  const links = CATEGORIES.map((c) =>
+    c === current ? `<a href="${categoryPath(c)}" aria-current="page">${escapeHtml(c.name)}</a>` : `<a href="${categoryPath(c)}">${escapeHtml(c.name)}</a>`,
+  );
+  return `<nav class="cats" aria-label="Categorias">${links.join("")}</nav>`;
+}
+
+/** A recent deal that is no longer live: a line pointing to its page (price history), no buy button. */
+function pastItem(d: Omit<DealDetail, "code">): string {
+  const when = d.published.replace(/ às .*/, "");
+  return `<li><a href="${attr(dealPath(d.id, d.title))}">${escapeHtml(truncate(d.title, 110))}</a> <span>${brl(d.price_cents)} ${escapeHtml(inStore(storeName(d.marketplace)))} em ${escapeHtml(when)}${d.ended ? " · encerrada" : ""}</span></li>`;
+}
+
+/**
+ * One category's page: the live deals as cards, then the recent ones as links to
+ * their price history. Title, intro and description are fixed text from
+ * src/categories.ts; prices come from the data. No live deal and no history =
+ * noindex, so search engines don't keep an empty shelf.
+ */
+export function categoryPage(cfg: Config, c: Category, live: SiteDeal[], past: Omit<DealDetail, "code">[]): string {
+  const url = `${cfg.publicBaseUrl}${categoryPath(c)}`;
+  const join = joinButtons(cfg);
+  const lowest = live.length ? Math.min(...live.map((d) => d.price_cents)) : 0;
+  const description = truncate(
+    live.length ? `${live.length} ${live.length === 1 ? "oferta ativa" : "ofertas ativas"} a partir de ${brl(lowest)}. ${c.intro}` : c.intro,
+    160,
+  );
+  const image = absolute(cfg, live.find((d) => d.image_url)?.image_url ?? null) ?? `${cfg.publicBaseUrl}/og.jpg`;
+  const ld = jsonLd([
+    {
+      "@context": "https://schema.org",
+      "@type": "CollectionPage",
+      name: c.title,
+      url,
+      inLanguage: "pt-BR",
+      description: c.intro,
+      mainEntity: {
+        "@type": "ItemList",
+        itemListElement: live.map((d, i) => ({ "@type": "ListItem", position: i + 1, url: dealUrl(cfg, d.id, d.title), name: d.title })),
+      },
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: cfg.site.name, item: `${cfg.publicBaseUrl}/` },
+        { "@type": "ListItem", position: 2, name: c.name, item: url },
+      ],
+    },
+  ]);
+  return page(
+    cfg,
+    { title: `${c.title} · ${cfg.site.name}`, description, canonical: url, image, type: "website", extra: ld, noindex: !live.length && !past.length },
+    `<div class="wrap">
+<nav class="top"><a href="/">← <b>${escapeHtml(cfg.site.name)}</b></a><a href="/">Todas as ofertas de hoje</a></nav>
+<header class="cat">
+  <h1>${escapeHtml(c.title)}</h1>
+  <p>${escapeHtml(c.intro)}</p>
+  ${categoryNav(c)}
+</header>
+<main class="grid">
+${live.length ? live.map((d) => card(cfg, d)).join("\n") : `<p class="empty">Nenhuma oferta de ${escapeHtml(c.name)} ativa agora. ${join ? "Entre no grupo pra ser avisado da próxima:" : "Volte daqui a pouco!"}</p>`}
+</main>
+${join ? `<section class="box"><h2>Receba ofertas de ${escapeHtml(c.name)} primeiro</h2><p class="joke">A gente checa o histórico de preço antes de postar. Desconto fake não passa.</p><nav class="links">${join}</nav></section>` : ""}
+${past.length ? `<section class="box"><h2>Ofertas recentes e histórico de preço</h2><p class="joke">Preço de quando publicamos; abra a oferta pra ver o histórico e o preço atual.</p><ul class="past">${past.map(pastItem).join("")}</ul></section>` : ""}
 </div>`,
   );
 }
@@ -517,4 +596,14 @@ const STYLE = `  :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; 
   .campaign { background: linear-gradient(90deg, #c92a2a, var(--accent)); color: #fff; text-align: center; padding: 10px 16px; font-size: 15px; line-height: 1.35; }
   @media (max-width: 640px) { .campaign span { display: block; font-size: 13px; opacity: 0.9; } }
   footer a { color: var(--muted); }
+  .cats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .cats a { padding: 5px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 14px; text-decoration: none; white-space: nowrap; }
+  .cats a[aria-current] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 700; }
+  header.cat { padding: 8px 0 0; }
+  header.cat h1 { margin: 6px 0 6px; font-size: 24px; line-height: 1.25; }
+  header.cat p { margin: 0; color: var(--muted); }
+  main.grid { padding: 16px 0 8px; }
+  .past { margin: 8px 0 0; padding-left: 18px; }
+  .past li { margin: 6px 0; }
+  .past span { color: var(--muted); font-size: 13px; }
 `;

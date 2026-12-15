@@ -76,7 +76,7 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | Provider | Part | What it does | Code |
 |---|---|---|---|
 | **Cloudflare Workers** | Worker `das-promos` | Telegram webhook (buttons, commands, links sent by the admin), tracked redirects `/go`, WhatsApp/X share pages, public deals page, publishing to the channels | `src/worker.ts` → `src/http.ts` |
-| | Cron triggers | Start the deal search (hourly during a campaign), publish the queue, propose the weekly Top 10 | `wrangler.toml`, `scheduled()` in `src/http.ts` |
+| | Cron triggers | Start the deal search (hourly during a campaign), publish the queue, propose the weekly Top 10 and the weekly polls | `wrangler.toml`, `scheduled()` in `src/http.ts` |
 | | Static assets | Banner and link-preview image of the site | `public/` |
 | **GitHub Actions** | `collect.yml` | Deal search: stores → ranking → AI caption → preview to the admin | `src/jobs/collect.ts` → `src/collect.ts` |
 | | `heal.yml` | Rewrites captions that fell back to a template when the Worker ran out of time | `src/jobs/heal.ts` |
@@ -88,7 +88,7 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | | `video.yml` | 10 s vertical video of a deal for Reels / TikTok / Shorts, sent to the admin | `src/jobs/video.ts` → `src/video.ts` |
 | | `links.yml` | More than 3 product links in one admin message (e.g. a batch of `meli.la` links): each becomes a preview, no 30 s limit | `src/jobs/links.ts` → `postFromLink` in `src/bot.ts` |
 | | `ci.yml` | Typecheck + tests on pull requests (and inside `deploy.yml`) | `test/` |
-| **Neon** | Postgres | Products, price history, posts, links, clicks, deliveries, roundups, X spend | `migrations/`, all SQL in `src/repo.ts` |
+| **Neon** | Postgres | Products, price history, posts, links, clicks, deliveries, roundups, polls, X spend | `migrations/`, all SQL in `src/repo.ts` |
 | **Shopee** | Affiliate Open API (GraphQL) | Offer search, affiliate short links (post ref as sub-id), price check by item | `src/providers/shopee.ts` |
 | **AliExpress** (optional) | Affiliate API (`api-sg.aliexpress.com/sync`, MD5-signed) | Name, photo, BRL price and commission for AliExpress links the admin sends, and their price check | `src/providers/aliexpress.ts` |
 | **Amazon** | Creators API · product pages | Search (needs an eligible account); pages read for links the admin sends and price checks | `src/providers/amazon.ts`, `src/manual.ts` |
@@ -261,9 +261,10 @@ sequenceDiagram
   W->>Page: follow the link, read name / photo / price
   Note over W: typed prices win<br/>Mercado Livre showcase: the featured card only
   opt Amazon blocked the page (common from Cloudflare)
-    W->>Admin: "preço [antigo] Nome" question with the reply box open
-    Admin->>W: one reply, e.g. 349,90 499,90 Echo Dot
+    W->>Admin: "preço [antigo] Nome" question with the reply box open (as the admin's photo, if one came with the link)
+    Admin->>W: one reply, e.g. 349,90 499,90 Echo Dot (optionally a photo with that as its caption)
   end
+  Note over W: the admin's photo (with the link, the reply, or later as a reply to the preview)<br/>is the post's picture: image_source = 'admin', served at /img/<id>.jpg, no automatic AI scene
   W->>AI: caption (15 s, the Worker's window)
   alt every model busy
     W->>GH: start "AI texts retry"
@@ -279,7 +280,7 @@ sequenceDiagram
 |---|---|---|
 | Every 5 min | Worker cron `*/5 * * * *` | Send on previews whose line the admin didn't write in 1 h, with name and price only (`releaseUncaptioned`); then publish the next queued post whose time has come (`publishDue`) |
 | 6h, 12h, 18h | Worker cron `7 9,15,21 * * *` | Start `collect.yml` (deal search). Its approved posts are spread until the next search (`COLLECT_HOURS`, `spreadSlot` in `src/schedule.ts`). 🔎 / `/buscar` runs one any time |
-| Every hour at :37, only during a campaign (`CAMPAIGN_TAG` + `CAMPAIGN_UNTIL`) | Worker cron `37 * * * *` | Extra deal search inside `POSTING_HOURS`; "Top do dia" preview at 12h and 19h |
+| Every hour at :37 | Worker cron `37 * * * *` | Weekly polls (`pollTick`, `src/polls.ts`): the groups' preview at `POLL_GROUPS_AT` (default Wed 19h), X's at `POLL_X_AT` (default Thu 12h), and closing the due ones. Only during a campaign (`CAMPAIGN_TAG` + `CAMPAIGN_UNTIL`): extra deal search inside `POSTING_HOURS`; "Top do dia" preview at 12h and 19h. The polls share this cron because Cloudflare's free plan allows few triggers |
 | Sundays 18h | Worker cron `0 21 * * SUN` | Weekly Top 10 preview for the admin |
 | Daily ~3h | GitHub schedule (`backup.yml`) | `pg_dump` backup |
 | On demand | Worker → `heal.yml` | Rewrite captions that fell back to a template |
@@ -326,7 +327,8 @@ erDiagram
   posts ||--o{ links : "one per channel + group"
   links ||--o{ clicks : "tracked"
   posts ||--o{ publications : "delivery attempts"
-  posts ||--o{ x_usage : "paid X calls"
+  posts |o--o{ x_usage : "paid X calls (polls have no post)"
+  polls ||--o{ poll_messages : "one per channel + target"
   posts |o--o{ ai_calls : "measured AI calls"
 
   products {
@@ -365,8 +367,10 @@ erDiagram
     text kind "deal | coupon"
     jsonb coupon "code, discount, min, cap, rules"
     timestamptz valid_until "coupon expiry"
+    text image_source "generated (AI scene / branded) | admin (photo the admin sent) | null = store photo"
     int image_price_cents "price drawn on the picture"
     text image_plain_file_id "same picture without it, served when the price changed"
+    text admin_file_id "the admin's own photo, kept under an AI scene made from it"
   }
   links {
     text code PK "short code in /go"
@@ -393,13 +397,32 @@ erDiagram
   x_usage {
     int id PK
     int post_id FK
-    text kind "post | reply"
+    text kind "post | reply | poll | read"
     numeric cost_usd
   }
   roundups {
     int id PK
     int_array post_ids
     text status "pending | sent | declined"
+  }
+  polls {
+    int id PK
+    text audience "groups | x"
+    jsonb options "category slug + label, in order"
+    int hours "open for"
+    text status "pending > sending > open > closing > closed > applied | ignored"
+    timestamptz status_at "stuck in sending/closing 10+ min: picked up again"
+    int close_attempts "failed counts retried hourly, 3 at most"
+    jsonb votes "totals per option"
+    text winner "category slug"
+    timestamptz applied_until "winner steers searches (groups) / X slots (x)"
+  }
+  poll_messages {
+    int poll_id FK
+    text channel
+    text target
+    text external_id "message / tweet id"
+    jsonb votes "this place's count, if it has one"
   }
   member_joins {
     bigint id PK
@@ -454,10 +477,11 @@ always integer cents.
 | `GET /wa/:code` | Opens WhatsApp with the post written |
 | `GET /x/:code` | Page to copy the X post or open it in the X app (share mode) |
 | `GET /wr/:id` | Opens WhatsApp with the weekly Top 10 written |
-| `GET /img/:id.jpg` | A post's own photo (AI scene), streamed from Telegram's file storage (the bot token never leaves the Worker) |
+| `GET /img/:id.jpg` | A post's own photo (AI scene, or a photo the admin sent), streamed from Telegram's file storage (the bot token never leaves the Worker). `:id-plain.jpg` = the picture without the price; `:id-admin.jpg` = the admin's photo, also under a scene made from it (the image job's input, "↩️ Minha foto") |
 | `POST /telegram/webhook` | Bot updates: messages, buttons, channel posts (`/id`) and group joins/leaves (`chat_member`, for per-link join stats); checked with `TELEGRAM_WEBHOOK_SECRET` |
-| `GET /oferta/:id-:slug` | One deal's own page: photo, price, status (live / maybe changed / ended), 90-day price history chart from `price_snapshots`, Product + Breadcrumb JSON-LD (an `Offer` only while live), join CTA, similar products (live deals sharing the most title keywords, then same store). Wrong slugs 301 to the current one. Accepts `?src=` like `/` |
-| `GET /sitemap.xml` | Home + deal pages of the last 180 days |
+| `GET /oferta/:id-:slug` | One deal's own page: photo, price, status (live / maybe changed / ended), 90-day price history chart from `price_snapshots`, Product + Breadcrumb JSON-LD (an `Offer` only while live), join CTA, similar products (live deals sharing the most title keywords, then same store). Wrong slugs 301 to the current one. Accepts `?src=` like `/`. Breadcrumb and top link go to its category |
+| `GET /categoria/:slug` | One category (`ssd`, `perifericos`, `monitores`, `games`, `audio`, `setup`, `hardware`, `gadgets`, `colecionaveis`, `leitura`): its live deals as cards, the other deals of the last 90 days as links to their price history (one per product), hand-written title and intro, CollectionPage + Breadcrumb JSON-LD. A deal's category comes from its title (`categoryOf` in `src/categories.ts`: whole-word rules, the word that comes first in the title wins), no column and no AI. Empty = `noindex`. Unknown slugs 404, other casing 301s. Accepts `?src=` like `/` |
+| `GET /sitemap.xml` | Home, the categories with a deal in the last 180 days, deal pages of the last 180 days |
 | `GET /feed.xml` (`/rss.xml`) | RSS of the last 14 days (links carry `?src=rss`) |
 | `GET /llms.txt` | Markdown summary for AI assistants: what the site is, the MCP/API endpoints, the live deals |
 | `POST /mcp` | MCP server (Streamable HTTP, stateless, JSON replies, no login): `search_deals`, `latest_deals`, `get_deal`, `community_links`. Buy links are "web" links with target `ai` (`/stats` → `web ai`). `src/mcp.ts` |
@@ -475,11 +499,13 @@ always integer cents.
 | `/stats [dias]` | Clicks per channel, group and site source (`web x`…), site visits per source, store, best hours, top products, X spend, clicks per prompt version, AI models (success rate and speed per task) |
 | `/buscar` | Search now (starts `collect.yml`) |
 | `/resumo` | Weekly Top 10 preview |
+| `/enquete`, `/enquete x` | The groups' (or X's) weekly poll preview now; ✅ sends it, ✅ on its result applies the winner |
 | 🎬 / `/video id` | Short vertical video of a published deal (Reels / TikTok / Shorts) + caption, built in Actions (`src/video.ts`) |
 | `/link nome` | Named invite link in each group; joins through it show in `/stats` (retention after 7 days) |
 | `/id` | Chat id (for setting up groups); also answered in channels (`channel_post`) |
 | 🖼️ / ↩️ | New AI photo for a preview (starts `image.yml`); back to the store photo |
-| Link in the private chat | Preview from a link of any store (Shopee via its API, AliExpress, KaBuM!…); asks for price/name in one reply when the page is blocked |
+| Link in the private chat | Preview from a link of any store (Shopee via its API, AliExpress, KaBuM!…); asks for price/name in one reply when the page is blocked. A photo sent with the link (as its caption) or with the reply becomes the post's picture |
+| Photo replying to a preview | Swaps the post's picture for that photo (before publishing); a caption on it also replaces the text |
 | `/cupom` | Coupon post (`src/coupon.ts`): code, discount, rules and step-by-step use, same ✅ / queue flow; expired coupons are never published and get a "CUPOM VENCIDO" banner |
 | ✅ ❌ 🔄 ✏️ | Approve, decline, new AI text, write your own text |
 | ⚡ ↩️ | Publish a queued post now; back to preview |
@@ -492,9 +518,9 @@ A post goes to every adapter in `src/channels/index.ts`, in order. `links` and `
 
 | Channel | Mode | Targets | Extras |
 |---|---|---|---|
-| `telegram` | Automatic | Each `TELEGRAM_GROUP_IDS` | Banner on ended deals; weekly Top 10 |
-| `whatsapp` | `share`: button for the admin. `evolution`, `zapi`: automatic | Each `WHATSAPP_GROUP_IDS` | Session check every search run (Evolution); Top 10 by button only, in `share` mode |
-| `x` | `share`: button. `link`, `no-link`, `thread`: automatic | One account | `thread`: daily limit and budget (`planXPost`), link in a reply |
+| `telegram` | Automatic | Each `TELEGRAM_GROUP_IDS` | Banner on ended deals; weekly Top 10; groups' weekly poll (sent, stopped and counted by the bot) |
+| `whatsapp` | `share`: button for the admin. `evolution`, `zapi`: automatic | Each `WHATSAPP_GROUP_IDS` | Session check every search run (Evolution); Top 10 by button only, in `share` mode; groups' weekly poll with a gateway (sent only: votes aren't read back) |
+| `x` | `share`: button. `link`, `no-link`, `thread`: automatic | One account | `thread`: daily limit and budget (`planXPost`), link in a reply. X's own weekly poll (API modes; X closes it, the bot reads the votes once) |
 
 ### AI tasks
 
@@ -538,7 +564,9 @@ Every chat-model call goes through `runTask` (`src/ai/tasks.ts`). Defaults below
 | `src/pricecheck.ts` | Current price (Shopee API / store page) |
 | `src/schedule.ts` | Queue slots and posting window |
 | `src/render.ts`, `src/preview.ts` | Post text per channel; admin preview |
-| `src/site.ts`, `src/roundup.ts`, `src/share.ts` | Public page, weekly Top 10, share links |
+| `src/site.ts`, `src/roundup.ts`, `src/share.ts` | Public pages, weekly Top 10, share links |
+| `src/polls.ts` | Weekly polls, one per audience (groups: Telegram + WhatsApp; X): options from that audience's clicks per category, approval, sending through the channels' `poll` ability, closing, result. An applied winner adds a topic of its category to every search (`nudgeTopics` in `src/quality.ts`) or, for X, lets its Shopee deals take X's extra slots (`planXPost`, soft: no slot is held; `X_MODE=thread` only). Polls cut off halfway (`status_at`) are picked up by the next tick; a failed count is retried hourly up to 3 times |
+| `src/categories.ts` | The site's categories and `categoryOf(title)` (Worker-safe, used by the category pages, deal breadcrumbs and the sitemap) |
 | `src/providers/*`, `src/publishers/*` | Store APIs; X / WhatsApp senders |
 | `src/repo.ts` | All SQL |
 | `src/config.ts` | Every setting (documented in `.env.example`) |

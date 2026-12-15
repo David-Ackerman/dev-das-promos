@@ -28,6 +28,12 @@ export interface Submission {
   before?: string;
   /** Name the admin typed when asked: wins over the page's. */
   title?: string;
+  /**
+   * A photo the admin sent with the link or the reply (Telegram file_id): the
+   * post's picture, over the store's. For pages that block reading (Amazon from
+   * Cloudflare), it's the only way such a post gets a picture.
+   */
+  photoFileId?: string;
 }
 
 const URL_RE = /https?:\/\/[^\s<>"]+/i;
@@ -400,6 +406,8 @@ Ex.: <code>https://amzn.to/abc 129,90 199,90</code>
 Até 5 links de uma vez, um por linha. Aceito links de qualquer loja: Amazon, Mercado Livre, Shopee,
 AliExpress, KaBuM!, Magalu… Normalmente eu leio nome, foto e preço sozinho; se a loja bloquear a
 leitura, eu pergunto e você responde com o preço e o nome.
+📷 Para usar a sua foto no post, mande o link (ou a resposta) como legenda de uma foto. Também dá
+pra trocar a foto depois: responda à prévia com uma foto.
 Links da Amazon sem a sua tag e links de produto da Shopee sem rastreio de afiliado ganham o seu link de afiliado automaticamente.
 
 Para postar um cupom de desconto: <code>/cupom</code> (eu explico o formato).`;
@@ -414,8 +422,20 @@ export const AMAZON_ASK = "🛒 A Amazon bloqueia a leitura automática da pági
 /** First words of the bot's question when a store's page can't be read; the reply is matched by it. */
 export const STORE_ASK = "🛒 Não consegui ler";
 
-/** Asks for what's missing; the link travels inside the question, so one reply finishes the post. */
-export function askText(link: string, store: string, needName: boolean, needPrice: boolean, found?: string): string {
+/** The question's photo line, with the admin's photo on it or without one. */
+export const ASK_PHOTO_KEPT = "📷 Vou usar esta foto no post.";
+export const ASK_PHOTO_OFFER = "📷 Sem foto? Responda com uma foto do produto e isso na legenda.";
+
+/** The bot's question about an unreadable page (its text, or its caption when the admin's photo travels with it). */
+export function isStoreAsk(promptText: string | undefined): boolean {
+  return !!promptText && (promptText.startsWith(AMAZON_ASK) || promptText.startsWith(STORE_ASK));
+}
+
+/**
+ * Asks for what's missing; the link travels inside the question, so one reply finishes the post.
+ * `hasPhoto`: the question goes out as the admin's photo (it travels the same way), so don't ask for one.
+ */
+export function askText(link: string, store: string, needName: boolean, needPrice: boolean, found?: string, hasPhoto = false): string {
   const what = [needPrice && "o preço", needName && "o nome do produto"].filter(Boolean).join(" e ");
   return (
     `${STORE_ASK} ${what} na página do produto (${store}), então me diga.\n` +
@@ -423,7 +443,9 @@ export function askText(link: string, store: string, needName: boolean, needPric
     (found ? `Achei o produto: ${found}\n` : "") +
     `Responda esta mensagem assim: preço [preço antigo]${needName ? " Nome do produto" : " [nome do produto]"}\n` +
     `Ex.: 349,90 499,90${needName ? " Fone JBL Tune 520" : ""}\n` +
-    "(nas linhas de baixo, se quiser, o texto do post)\n\n" +
+    "(nas linhas de baixo, se quiser, o texto do post)\n" +
+    `${hasPhoto ? ASK_PHOTO_KEPT : ASK_PHOTO_OFFER}\n` +
+    "\n" +
     `🔗 ${link}`
   );
 }
@@ -438,7 +460,7 @@ export function amazonAskText(link: string): string {
  * the name (it wins over the page's); next lines: the post text.
  */
 export function submissionFromReply(promptText: string | undefined, reply: string): Submission | undefined {
-  if (!promptText?.startsWith(AMAZON_ASK) && !promptText?.startsWith(STORE_ASK)) return undefined;
+  if (!promptText || !isStoreAsk(promptText)) return undefined;
   const link = promptText.match(/🔗 (https?:\/\/\S+)/)?.[1];
   if (!link) return undefined;
   const [first = "", ...rest] = reply.trim().split("\n");
@@ -500,7 +522,7 @@ export async function buildCandidate(
   }
   const priceCents = sub.priceCents ?? api?.priceCents ?? page.priceCents;
   if (!title || !priceCents) {
-    return { ok: false, reason: askText(sub.link, storeName(marketplace), !title, !priceCents, title), ask: true };
+    return { ok: false, reason: askText(sub.link, storeName(marketplace), !title, !priceCents, title, !!sub.photoFileId), ask: true };
   }
   const originalPriceCents =
     sub.priceCents !== undefined ? sub.originalPriceCents : (api ? api.originalPriceCents : page.originalPriceCents);

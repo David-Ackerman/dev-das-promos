@@ -1,14 +1,14 @@
 import { renderInput } from "../preview.ts";
-import { ensureWhatsAppConnected, relinkMessage, sendWhatsApp } from "../publishers/whatsapp.ts";
+import { ensureWhatsAppConnected, relinkMessage, sendWhatsApp, sendWhatsAppPoll } from "../publishers/whatsapp.ts";
 import { renderWhatsApp } from "../render.ts";
 import { errorMessage } from "../util.ts";
 import { roundupText } from "./roundup-text.ts";
-import type { ChannelAdapter, RoundupAbility } from "./types.ts";
+import type { ChannelAdapter, PollAbility, RoundupAbility } from "./types.ts";
 
 const MARKDOWN = { bold: (s: string) => `*${s}*`, italic: (s: string) => `_${s}_`, esc: (s: string) => s };
 
 /** WHATSAPP_MODE: share = a button for the admin; evolution / zapi = a gateway sends (src/publishers/whatsapp.ts). */
-export const whatsapp: ChannelAdapter & { roundup: RoundupAbility } = {
+export const whatsapp: ChannelAdapter & { roundup: RoundupAbility; poll: PollAbility } = {
   key: "whatsapp",
   name: "WhatsApp",
   mode: ({ whatsapp: { mode } }) => (mode === "share" ? "manual" : mode === "off" ? "off" : "auto"),
@@ -24,6 +24,13 @@ export const whatsapp: ChannelAdapter & { roundup: RoundupAbility } = {
   roundup: {
     render: (cfg, posts, linkFor) => roundupText(cfg, posts, linkFor, MARKDOWN),
     shareButton: (cfg, id) => ({ text: "📲 Enviar no WhatsApp", url: `${cfg.publicBaseUrl}/wr/${id}` }),
+  },
+
+  // Same poll as the groups on Telegram, through the gateway only (share mode can't make polls).
+  // No `results`: the gateways don't hand back the votes reliably, so Telegram's count decides.
+  poll: {
+    audience: "groups",
+    send: ({ cfg }, target, poll) => sendWhatsAppPoll(cfg.whatsapp, target, poll.question, poll.options),
   },
 
   /** Evolution: reconnects a dropped session now, or says it needs a QR scan, instead of finding out post by post. */

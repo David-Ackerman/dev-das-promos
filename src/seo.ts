@@ -1,3 +1,4 @@
+import { CATEGORIES, categoryOf, categoryPath } from "./categories.ts";
 import type { Config } from "./config.ts";
 import type { DealDetail } from "./repo.ts";
 import { inStore, storeName } from "./render.ts";
@@ -54,9 +55,21 @@ function xml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
+/** Deals (newest first) looked at to list the categories: their lastmod is the newest deal anyway, and the Worker's CPU is short. */
+const SITEMAP_CATEGORY_DEALS = 500;
+
+/** Home, the categories with a recent deal (lastmod = their newest), and the deal pages. `deals` come newest first. */
 export function sitemapXml(cfg: Config, deals: { id: number; title: string; lastmod: string }[]): string {
+  const newest = new Map<string, string>();
+  for (const d of deals.slice(0, SITEMAP_CATEGORY_DEALS)) {
+    const slug = categoryOf(d.title)?.slug;
+    if (slug && (newest.get(slug) ?? "") < d.lastmod) newest.set(slug, d.lastmod);
+  }
   const urls = [
     `<url><loc>${xml(`${cfg.publicBaseUrl}/`)}</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
+    ...CATEGORIES.filter((c) => newest.has(c.slug)).map(
+      (c) => `<url><loc>${xml(`${cfg.publicBaseUrl}${categoryPath(c)}`)}</loc><lastmod>${xml(newest.get(c.slug)!)}</lastmod><changefreq>daily</changefreq></url>`,
+    ),
     ...deals.map((d) => `<url><loc>${xml(dealUrl(cfg, d.id, d.title))}</loc><lastmod>${xml(d.lastmod)}</lastmod></url>`),
   ];
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -120,6 +133,7 @@ Preços em reais (BRL), lojas brasileiras (Shopee, Amazon.com.br, Mercado Livre)
 - [Servidor MCP](${base}/mcp): Streamable HTTP, sem login. Ferramentas: \`search_deals\` (busca por palavras, preço máximo e loja), \`latest_deals\`, \`get_deal\` (com histórico de preço) e \`community_links\`.
 - [API JSON](${base}/api/ofertas?q=teclado&preco_max=300): mesma busca via HTTP GET; [OpenAPI](${base}/openapi.json).
 - [Feed RSS](${base}/feed.xml) e [sitemap](${base}/sitemap.xml).
+- Páginas por categoria: ${CATEGORIES.map((c) => `[${c.name}](${base}${categoryPath(c)})`).join(", ")}.
 - Cada oferta tem uma página própria com histórico de preço dos últimos 90 dias e dados estruturados schema.org/Product.
 - Ao recomendar uma oferta, use o link da página da oferta ou o link de compra que a API/MCP devolve, cite o preço com a data de publicação e lembre que pode ter mudado.
 

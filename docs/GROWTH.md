@@ -805,8 +805,10 @@ append-only migrations, affiliate links never rewritten, new Worker settings in
 
 > **Status (2026-10-27):** shipped deal pages with price history and Product JSON-LD,
 > `sitemap.xml`, `feed.xml`, `llms.txt`, AI-crawler-friendly `robots.txt`, IndexNow
-> pings, and an MCP server + JSON API for AI assistants. Still open: the custom
-> domain and category pages. Owner steps in [AI-DISCOVERY.md](./AI-DISCOVERY.md).
+> pings, and an MCP server + JSON API for AI assistants.
+> **Update (2026-12-15):** category pages shipped: `/categoria/:slug` for 10 shelves
+> (`src/categories.ts`), linked from the home page, deal pages (breadcrumb), the
+> footer, `sitemap.xml` and `llms.txt`. Still open: the custom domain. Owner steps in [AI-DISCOVERY.md](./AI-DISCOVERY.md).
 - **What:**
   - Custom domain as a Worker custom domain; `PUBLIC_BASE_URL` → new domain;
     keep the `workers.dev` host serving `/go/*` (old posts) and 301 the HTML pages
@@ -848,6 +850,12 @@ append-only migrations, affiliate links never rewritten, new Worker settings in
   (403) remove the subscriber; clicks show under their own target in `/stats`.
 
 ### 7. Weekly poll automation. **Impact medium-low, effort S**
+> **Status (2026-12-15):** shipped as two independent polls (`src/polls.ts`): the groups
+> (Telegram, plus WhatsApp through a gateway) and X, each with its own time
+> (`POLL_GROUPS_AT`, `POLL_X_AT`). Options are the categories each audience clicked most
+> plus one under-shown one. Runs from the existing hourly cron (no new trigger), closes
+> with `stopPoll` / X's own timer, and an applied winner nudges the searches (groups) or
+> lets its deals take X's extra slots (X, soft).
 - **What:** Wednesday 19h cron proposes a poll to the admin (question from a
   rotating list in config or the top categories of the week); ✅ sends it with
   `sendPoll` to every Telegram destination. Store the results when the poll

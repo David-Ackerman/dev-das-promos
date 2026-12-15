@@ -30,14 +30,16 @@ async function hmacSha1Base64(key: string, data: string): Promise<string> {
   return btoa(bin);
 }
 
+/** `query`: a GET's query parameters, which OAuth 1.0a signs too (`url` without them). */
 export async function oauthHeader(
   method: string,
   url: string,
   creds: XCreds,
   nonce = crypto.randomUUID().replace(/-/g, ""),
   timestamp = Math.floor(Date.now() / 1000).toString(),
+  query: Record<string, string> = {},
 ): Promise<string> {
-  const params: Record<string, string> = {
+  const oauth: Record<string, string> = {
     oauth_consumer_key: creds.apiKey,
     oauth_nonce: nonce,
     oauth_signature_method: "HMAC-SHA1",
@@ -45,13 +47,14 @@ export async function oauthHeader(
     oauth_token: creds.accessToken,
     oauth_version: "1.0",
   };
+  const params: Record<string, string> = { ...query, ...oauth };
   const paramString = Object.keys(params)
     .sort()
     .map((k) => `${pct(k)}=${pct(params[k] as string)}`)
     .join("&");
   const base = [method.toUpperCase(), pct(url), pct(paramString)].join("&");
   const signature = await hmacSha1Base64(`${pct(creds.apiSecret)}&${pct(creds.accessTokenSecret)}`, base);
-  const all = { ...params, oauth_signature: signature };
+  const all = { ...oauth, oauth_signature: signature };
   return `OAuth ${Object.keys(all)
     .sort()
     .map((k) => `${pct(k)}="${pct(all[k as keyof typeof all])}"`)
@@ -61,7 +64,7 @@ export async function oauthHeader(
 export async function postTweet(
   creds: XCreds,
   text: string,
-  opts: { mediaIds?: string[]; replyTo?: string } = {},
+  opts: { mediaIds?: string[]; replyTo?: string; poll?: { options: string[]; minutes: number } } = {},
 ): Promise<string> {
   const res = await fetch(TWEETS_URL, {
     method: "POST",
@@ -73,6 +76,7 @@ export async function postTweet(
       text,
       ...(opts.mediaIds?.length ? { media: { media_ids: opts.mediaIds } } : {}),
       ...(opts.replyTo ? { reply: { in_reply_to_tweet_id: opts.replyTo } } : {}),
+      ...(opts.poll ? { poll: { options: opts.poll.options, duration_minutes: opts.poll.minutes } } : {}),
     }),
     signal: AbortSignal.timeout(20_000),
   });
@@ -87,6 +91,25 @@ export async function postTweet(
     throw new Error(`X: ${msg ?? `HTTP ${res.status}`}`);
   }
   return body.data.id;
+}
+
+/** Votes per option of the poll in a tweet (in option order), and whether X has closed it. */
+export async function readTweetPoll(creds: XCreds, tweetId: string): Promise<{ votes: number[]; closed: boolean }> {
+  const url = `${TWEETS_URL}/${encodeURIComponent(tweetId)}`;
+  const query = { expansions: "attachments.poll_ids", "poll.fields": "options,voting_status" };
+  const res = await fetch(`${url}?${new URLSearchParams(query)}`, {
+    headers: { authorization: await oauthHeader("GET", url, creds, undefined, undefined, query) },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    includes?: { polls?: { options?: { position: number; votes: number }[]; voting_status?: string }[] };
+    detail?: string;
+    title?: string;
+  };
+  const poll = body.includes?.polls?.[0];
+  if (!res.ok || !poll?.options) throw new Error(`X: ${body.detail ?? body.title ?? (res.ok ? "no poll in that post" : `HTTP ${res.status}`)}`);
+  const votes = [...poll.options].sort((a, b) => a.position - b.position).map((o) => o.votes);
+  return { votes, closed: poll.voting_status === "closed" };
 }
 
 const MEDIA_URL = "https://api.x.com/2/media/upload";

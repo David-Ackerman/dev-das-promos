@@ -2,10 +2,12 @@ import { candidateFromPost, generateCaption } from "./ai.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import {
+  ADMIN_PHOTO_NOTE,
   EDIT_HINT,
   ownTextPrompt,
   pendingKeyboard,
   postIdFromOwnTextPrompt,
+  postImageUrl,
   refreshPreview,
   SEARCH_AGAIN,
   sendPreview,
@@ -15,7 +17,10 @@ import {
 import {
   affiliateLinkFor,
   buildCandidate,
+  ASK_PHOTO_KEPT,
+  ASK_PHOTO_OFFER,
   fetchProductPage,
+  isStoreAsk,
   marketplaceOf,
   parseSubmissions,
   SUBMIT_HELP,
@@ -25,6 +30,7 @@ import {
   submissionFromReply,
 } from "./manual.ts";
 import { approvePost, autoApproveOk, declinePost, publishNow, retryPost, unschedulePost } from "./publish.ts";
+import { applyPollWinner, declinePoll, ignorePollWinner, proposePoll, sendPoll } from "./polls.ts";
 import { NEEDS_ADMIN } from "./review.ts";
 import { declineRoundup, proposeRoundup, sendRoundup } from "./roundup.ts";
 import { COUPON_HELP, couponTitle, isExpired, parseCoupon } from "./coupon.ts";
@@ -37,6 +43,9 @@ import {
   findPostByPreview,
   getPost,
   getStats,
+  adminPhotoFileId,
+  forgetAdminPhoto,
+  setAdminPhoto,
   setPostImage,
   listPending,
   listQueued,
@@ -48,12 +57,17 @@ import {
   updateCaption,
   upsertProduct,
 } from "./repo.ts";
-import { sendText, tg } from "./telegram.ts";
+import { CAPTION_LIMIT, sendText, tg } from "./telegram.ts";
 import type { PostRow } from "./types.ts";
 import { errorMessage, escapeHtml, randomCode, sha256Hex, truncate } from "./util.ts";
 
 interface TgUser {
   id: number;
+}
+interface TgPhotoSize {
+  file_id: string;
+  width: number;
+  height: number;
 }
 interface TgMessage {
   message_id: number;
@@ -62,7 +76,25 @@ interface TgMessage {
   text?: string;
   /** Text under a photo/video; a shared product link can come this way. */
   caption?: string;
-  reply_to_message?: { message_id: number; text?: string };
+  /** A photo, in every size Telegram made of it. */
+  photo?: TgPhotoSize[];
+  reply_to_message?: { message_id: number; text?: string; caption?: string; photo?: TgPhotoSize[] };
+}
+
+/** The biggest size of a photo the admin sent (what the channels will get), or undefined. */
+export function largestPhoto(sizes: TgPhotoSize[] | undefined): string | undefined {
+  return sizes?.length ? [...sizes].sort((a, b) => b.width * b.height - a.width * a.height)[0]!.file_id : undefined;
+}
+
+/**
+ * The admin's photo becomes the post's picture, kept in Telegram and served at
+ * /img/<id>.jpg like an AI scene (posts.image_source = 'admin'). Used as sent:
+ * no price drawn on it, no AI scene unless they tap 🖼️.
+ */
+async function useAdminPhoto(cfg: Config, db: Db, post: PostRow, fileId: string): Promise<void> {
+  const url = postImageUrl(cfg, post.id);
+  await swapPreviewPhoto(cfg, db, { ...post, image_source: "admin", image_note: ADMIN_PHOTO_NOTE, image_url: url, has_admin_photo: true }, fileId);
+  await setAdminPhoto(db, post.id, { url, fileId, note: ADMIN_PHOTO_NOTE });
 }
 interface ChatMember {
   status: string; // creator | administrator | member | restricted | left | kicked
@@ -105,6 +137,7 @@ const HELP = `<b>Comandos</b>
 /pendentes — prévias esperando aprovação
 /fila — posts aprovados esperando o horário
 /resumo — monta o Top 10 da semana para enviar nos grupos
+/enquete — prévia da enquete dos grupos agora (<code>/enquete x</code>: a do X)
 /video id — gera um vídeo curto (Reels/TikTok) do post, com a legenda pronta
 /link nome — cria um link de convite com nome em cada grupo (ex.: /link ig-bio), para ver no /stats quem entrou por onde
 /stats [dias] — cliques e o que mais funciona (padrão 7 dias)
@@ -279,8 +312,15 @@ async function requestImage(cfg: Config, db: Db, postId: number, mode: "force" |
 async function restoreStorePhoto(cfg: Config, db: Db, postId: number): Promise<string> {
   const post = await getPost(db, postId);
   if (!post || (post.status !== "pending" && post.status !== "queued")) return "Só dá pra trocar a imagem antes de publicar.";
-  if (post.image_source !== "generated" || !post.store_image_url) return "Já está com a foto da loja.";
+  // Under an AI scene made from the admin's photo, "back" is to that photo.
+  const adminFile = post.image_source === "generated" && post.has_admin_photo ? await adminPhotoFileId(db, postId) : undefined;
+  if (adminFile) {
+    await useAdminPhoto(cfg, db, post, adminFile);
+    return "Sua foto de volta.";
+  }
+  if (!post.image_source || !post.store_image_url) return post.store_image_url ? "Já está com a foto da loja." : "Esse produto não tem foto da loja.";
   await setPostImage(db, postId, null);
+  await forgetAdminPhoto(db, postId);
   const fresh = (await getPost(db, postId)) as PostRow;
   await swapPreviewPhoto(cfg, db, fresh, post.store_image_url);
   return "Foto da loja de volta.";
@@ -368,13 +408,21 @@ export async function postFromLink(cfg: Config, db: Db, chatId: string, messageI
   await tg(token, "setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji: "👀" }] }).catch(() => {});
   const built = await buildCandidate(sub, { shopee: cfg.shopee, aliexpress: cfg.aliexpress });
   if (!built.ok && built.ask) {
-    // One reply with "price [old] Name" finishes it; the link travels inside the question.
-    await tg(token, "sendMessage", {
-      chat_id: chatId,
-      text: built.reason,
-      link_preview_options: { is_disabled: true },
-      reply_markup: { force_reply: true, input_field_placeholder: "349,90 499,90 Nome do produto" },
-    });
+    // One reply with "price [old] Name" finishes it; the link travels inside the question,
+    // and the admin's photo too: the question is that photo, with the text as its caption.
+    const reply_markup = { force_reply: true, input_field_placeholder: "349,90 499,90 Nome do produto" };
+    // A long link can push the question past a caption's limit: then it goes as text, and the
+    // admin is told to send the photo again with the reply (it isn't kept anywhere else).
+    const asked = sub.photoFileId && built.reason.length <= CAPTION_LIMIT
+      ? await tg(token, "sendPhoto", { chat_id: chatId, photo: sub.photoFileId, caption: built.reason, reply_markup }).then(
+          () => true,
+          (e: unknown) => (console.warn(`question with the photo failed: ${errorMessage(e)}`), false),
+        )
+      : false;
+    if (!asked) {
+      const text = sub.photoFileId ? built.reason.replace(ASK_PHOTO_KEPT, `${ASK_PHOTO_OFFER} (A sua foto não coube aqui: mande de novo junto com a resposta.)`) : built.reason;
+      await tg(token, "sendMessage", { chat_id: chatId, text, link_preview_options: { is_disabled: true }, reply_markup });
+    }
     return;
   }
   if (!built.ok) {
@@ -409,14 +457,19 @@ export async function postFromLink(cfg: Config, db: Db, chatId: string, messageI
     aiModel: caption.model,
     promptVersion: caption.promptVersion,
   });
+  // The admin's photo wins over the store's (and is the only one when the page was blocked).
+  const photo = sub.photoFileId;
+  if (photo) await setAdminPhoto(db, post.id, { url: postImageUrl(cfg, post.id), fileId: photo, note: ADMIN_PHOTO_NOTE });
   try {
-    await sendPreview(cfg, db, post);
+    // The preview sends the photo by its file_id: no trip through /img.
+    await sendPreview(cfg, db, photo ? { ...post, image_source: "admin", image_note: ADMIN_PHOTO_NOTE, image_url: photo, has_admin_photo: true } : post);
   } catch (error) {
     await transition(db, post.id, "pending", "failed");
     throw error;
   }
   // White-background / text-heavy photo → AI scene, made in GitHub Actions; the preview updates by itself.
-  if (cfg.images.model && cfg.githubDispatch && post.image_url) {
+  // Never over the admin's own photo: they chose it (🖼️ still makes a scene on request).
+  if (!photo && cfg.images.model && cfg.githubDispatch && post.image_url) {
     await requestImage(cfg, db, post.id, "auto").catch(() => "");
   }
   if (link.generated) {
@@ -445,6 +498,22 @@ async function handleCallback(cfg: Config, db: Db, cq: NonNullable<TgUpdate["cal
     return;
   }
   if (action === "wd") return answer(await declineRoundup(cfg, db, postId));
+
+  if (action === "p") {
+    await answer("Enviando a enquete…");
+    await sendPoll(cfg, db, postId);
+    return;
+  }
+  if (action === "pd") return answer(await declinePoll(cfg, db, postId));
+  if (action === "pa" || action === "pi") {
+    const text = action === "pa" ? await applyPollWinner(cfg, db, postId) : await ignorePollWinner(db, postId);
+    // The result message keeps the votes; only the buttons go.
+    if (cq.message) {
+      await tg(cfg.telegram.botToken, "editMessageReplyMarkup", { chat_id: cq.message.chat.id, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      await sendText(cfg.telegram.botToken, String(cq.message.chat.id), escapeHtml(text)).catch(() => {});
+    }
+    return answer(text);
+  }
 
   if (action === "v") return answer(await requestVideo(cfg, db, postId));
   if (action === "g") return answer(await requestImage(cfg, db, postId, "force"));
@@ -501,34 +570,50 @@ async function handleMessage(cfg: Config, db: Db, msg: TgMessage) {
   }
   if (!isAdmin(cfg, msg.from?.id)) return;
 
-  // Reply to "couldn't read the page": price + name for that link.
-  const storeReply = !command && text ? submissionFromReply(msg.reply_to_message?.text, text) : undefined;
-  if (storeReply) {
-    await postFromLink(cfg, db, chatId, msg.message_id, storeReply);
-    return;
+  // A photo's words come as its caption.
+  const photo = largestPhoto(msg.photo);
+  const words = text || (photo ? (msg.caption?.trim() ?? "") : "");
+  const replied = msg.reply_to_message;
+
+  // Reply to "couldn't read the page": price + name for that link, and maybe a photo
+  // (with the reply, or already on the question when it came with the link).
+  const question = replied?.text ?? replied?.caption;
+  if (!command && isStoreAsk(question)) {
+    const storeReply = words ? submissionFromReply(question, words) : undefined;
+    if (storeReply) {
+      await postFromLink(cfg, db, chatId, msg.message_id, { ...storeReply, photoFileId: photo ?? largestPhoto(replied?.photo) });
+      return;
+    }
+    if (photo) {
+      await sendText(token, chatId, "📷 Recebi a foto, mas preciso do preço e do nome na legenda dela. Responda a pergunta de novo com a foto e, na legenda, por ex.: <code>349,90 499,90 Echo Dot</code>");
+      return;
+    }
   }
 
-  // Replying to a preview, or to the ✏️ prompt, replaces the post's text.
-  const promptedId = postIdFromOwnTextPrompt(msg.reply_to_message?.text);
-  const replyTo = msg.reply_to_message && text && !command
+  // Replying to a preview, or to the ✏️ prompt, with text replaces the post's text; with a photo, its picture.
+  const promptedId = postIdFromOwnTextPrompt(replied?.text);
+  const replyTo = replied && (words || photo) && !command
     ? promptedId
       ? await getPost(db, promptedId)
-      : await findPostByPreview(db, chatId, msg.reply_to_message.message_id)
+      : await findPostByPreview(db, chatId, replied.message_id)
     : undefined;
   if (replyTo) {
     const post = replyTo;
     if (post.status !== "pending" && post.status !== "queued") {
-      await sendText(token, chatId, "Esse post já foi publicado, não dá mais para trocar o texto.");
+      await sendText(token, chatId, `Esse post já foi publicado, não dá mais para trocar ${photo ? "a foto" : "o texto"}.`);
       return;
     }
-    await updateCaption(db, post.id, truncate(text, 600), truncate(text, 150), "manual");
-    const fresh = (await getPost(db, post.id)) as PostRow;
-    // The reviewer had asked for this line: the post goes on as it would have (auto-approve rule).
-    if (post.ai_model === NEEDS_ADMIN && fresh.status === "pending" && autoApproveOk(cfg, fresh)) {
-      const msg = await approvePost(cfg, db, post.id, { auto: true });
-      await sendText(token, chatId, `👍 Legenda salva. ${escapeHtml(msg)}`).catch(() => {});
-    } else {
-      await refreshPreview(cfg, fresh);
+    if (photo) await useAdminPhoto(cfg, db, post, photo);
+    if (words) {
+      await updateCaption(db, post.id, truncate(words, 600), truncate(words, 150), "manual");
+      const fresh = (await getPost(db, post.id)) as PostRow;
+      // The reviewer had asked for this line: the post goes on as it would have (auto-approve rule).
+      if (post.ai_model === NEEDS_ADMIN && fresh.status === "pending" && autoApproveOk(cfg, fresh)) {
+        const msg = await approvePost(cfg, db, post.id, { auto: true });
+        await sendText(token, chatId, `👍 Legenda salva. ${escapeHtml(msg)}`).catch(() => {});
+      } else {
+        await refreshPreview(cfg, fresh);
+      }
     }
     await tg(token, "setMessageReaction", {
       chat_id: chatId,
@@ -542,6 +627,8 @@ async function handleMessage(cfg: Config, db: Db, msg: TgMessage) {
   if (!command && chatId === cfg.telegram.adminChatId) {
     const body = text || msg.caption?.trim() || "";
     const subs = parseSubmissions(body, MAX_LINKS);
+    // A photo with one link in its caption is that post's picture.
+    if (photo && subs.length === 1) subs[0]!.photoFileId = photo;
     if (subs.length > INLINE_LINKS) {
       await tg(token, "setMessageReaction", { chat_id: chatId, message_id: msg.message_id, reaction: [{ type: "emoji", emoji: "👀" }] }).catch(() => {});
       await sendText(token, chatId, await requestLinkBatch(cfg, chatId, msg.message_id, body, subs.length));
@@ -619,6 +706,13 @@ async function handleMessage(cfg: Config, db: Db, msg: TgMessage) {
     case "/resumo":
       await proposeRoundup(cfg, db);
       return;
+    case "/enquete": {
+      const audience = /^x$/i.test(text.split(/\s+/)[1] ?? "") ? "x" : "groups";
+      const result = await proposePoll(cfg, db, audience);
+      // On success the preview itself is the answer.
+      if (!result.startsWith("Enquete #")) await sendText(token, chatId, escapeHtml(result));
+      return;
+    }
     case "/buscar":
       await sendText(token, chatId, (await triggerCollect(cfg)).message);
       return;

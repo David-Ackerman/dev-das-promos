@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 import { createHandler } from "../src/http.ts";
 import { MCP_VERSIONS, searchWords } from "../src/mcp.ts";
 import { pingIndexNow, robotsTxt, sitemapXml } from "../src/seo.ts";
-import { dealPage, dealPath, priceChart, slugify } from "../src/site.ts";
+import { CATEGORIES, categoryBySlug, categoryOf } from "../src/categories.ts";
+import { categoryPage, dealPage, dealPath, priceChart, sitePage, slugify } from "../src/site.ts";
 import type { DealDetail } from "../src/repo.ts";
 import { mockFetch, testConfig } from "./helpers.ts";
 
@@ -32,7 +33,7 @@ const HISTORY = [
 ];
 
 /** Answers the handful of queries the public routes make. */
-function fakeDb(d: DealDetail | undefined, opts: { search?: DealDetail[] } = {}) {
+function fakeDb(d: DealDetail | undefined, opts: { search?: DealDetail[]; category?: DealDetail[] } = {}) {
   const calls: { text: string; params: unknown[] }[] = [];
   return {
     calls,
@@ -41,6 +42,7 @@ function fakeDb(d: DealDetail | undefined, opts: { search?: DealDetail[] } = {})
         calls.push({ text, params });
         if (text.includes("WHERE p.id = $1")) return d ? [d] : [];
         if (text.includes("FROM price_snapshots")) return HISTORY;
+        if (text.includes("LIKE ANY(")) return opts.category ?? (d ? [d] : []);
         if (text.includes("ORDER BY (p.deal_ended_at IS NULL")) return opts.search ?? (d ? [d] : []);
         if (text.includes("GREATEST(p.published_at")) return d ? [{ id: d.id, title: d.title, lastmod: "2026-10-27T17:00:00Z" }] : [];
         return [];
@@ -194,5 +196,89 @@ describe("MCP server", () => {
     const spec = (await (await get(h, "/openapi.json")).json()) as any;
     assert.equal(spec.servers[0].url, "https://promo.example.workers.dev");
     assert.ok(spec.paths["/api/ofertas"].get.operationId);
+  });
+});
+
+describe("category pages", () => {
+  const slugOf = (title: string) => categoryOf(title)?.slug;
+
+  it("puts each title on one shelf: the first thing it names wins", () => {
+    assert.equal(slugOf("SSD Kingston NV2 1TB M.2 NVMe"), "ssd");
+    assert.equal(slugOf("Cartão de Memória SanDisk 128GB"), "ssd");
+    assert.equal(slugOf("Notebook Asus Vivobook Ryzen 5 SSD 512GB"), "gadgets");
+    assert.equal(slugOf("Monitor Gamer LG UltraGear 27 144Hz"), "monitores");
+    assert.equal(slugOf("Suporte para Monitor Articulado ELG"), "setup");
+    assert.equal(slugOf("Teclado Mecânico Redragon Kumara K552"), "perifericos");
+    assert.equal(slugOf("Fone de Ouvido JBL Tune 520BT com Microfone"), "audio");
+    assert.equal(slugOf("Headset Gamer HyperX Cloud Stinger PS5"), "audio");
+    assert.equal(slugOf("Controle DualSense PS5 Branco"), "games");
+    assert.equal(slugOf("Pokémon Legends Z-A Nintendo Switch"), "games");
+    assert.equal(slugOf("Booster Pokémon TCG Escarlate e Violeta"), "colecionaveis");
+    assert.equal(slugOf("Memória RAM Kingston Fury 16GB DDR4"), "hardware");
+    assert.equal(slugOf("Kindle 11ª Geração 16GB"), "leitura");
+    assert.equal(slugOf("Cadeira Gamer ThunderX3"), "setup");
+  });
+
+  it("leaves out what fits no shelf, and doesn't trip on look-alike words", () => {
+    assert.equal(slugOf("Perfume Malbec 100ml"), undefined);
+    assert.equal(slugOf("Camiseta Manga Longa Dry Fit"), undefined);
+    assert.equal(slugOf("Smart TV 50 Full HD"), undefined);
+    assert.equal(slugOf("Controle Remoto Universal para TV"), undefined);
+  });
+
+  it("has unique ASCII slugs and hand-written intros", () => {
+    assert.equal(new Set(CATEGORIES.map((c) => c.slug)).size, CATEGORIES.length);
+    for (const c of CATEGORIES) {
+      assert.match(c.slug, /^[a-z0-9-]+$/);
+      assert.ok(c.intro.length > 40 && c.intro.length <= 160, c.slug);
+    }
+    for (const slug of ["ssd", "monitores", "games"]) assert.ok(categoryBySlug(slug), slug);
+  });
+
+  it("shows live deals as cards, recent ones as history links, and is noindex only when empty", () => {
+    const ssd = categoryBySlug("ssd")!;
+    const html = categoryPage(cfg, ssd, [deal({ title: "SSD Kingston NV2 1TB" })], [deal({ id: 7, title: "SSD Crucial P3 500GB", live: false, ended: true, published: "01/10 às 10:00" })]);
+    assert.match(html, /<link rel="canonical" href="https:\/\/promo\.example\.workers\.dev\/categoria\/ssd">/);
+    assert.match(html, /<h1>Ofertas de SSD e armazenamento<\/h1>/);
+    assert.match(html, /1 oferta ativa a partir de R\$\s159,90/);
+    assert.match(html, /"@type":"CollectionPage"/);
+    assert.match(html, /href="https:\/\/promo\.example\.workers\.dev\/go\/abc1234" rel="nofollow sponsored noopener"/);
+    assert.match(html, /<li><a href="\/oferta\/7-ssd-crucial-p3-500gb">SSD Crucial P3 500GB<\/a> <span>R\$\s159,90 na Shopee em 01\/10 · encerrada<\/span><\/li>/);
+    assert.match(html, /<a href="\/categoria\/ssd" aria-current="page">/);
+    assert.doesNotMatch(html, /noindex/);
+    assert.match(categoryPage(cfg, ssd, [], []), /<meta name="robots" content="noindex, follow">/);
+  });
+
+  it("links home and deal pages to their category", () => {
+    assert.match(sitePage(cfg, []), /<nav class="cats" aria-label="Categorias">.*href="\/categoria\/monitores"/);
+    const page = dealPage(cfg, deal(), HISTORY, []);
+    assert.match(page, /<a href="\/categoria\/perifericos">Mais ofertas de Periféricos<\/a>/);
+    assert.match(page, /"position":2,"name":"Periféricos","item":"https:\/\/promo\.example\.workers\.dev\/categoria\/perifericos"/);
+  });
+
+  it("serves the page, keeps only deals of that shelf, moves odd casing, 404s unknown slugs", async () => {
+    const fake = fakeDb(undefined, { category: [deal(), deal({ id: 43, title: "Mouse Gamer Logitech G203" }), deal({ id: 44, title: "Monitor 24 com Teclado de Brinde" })] });
+    const h = createHandler(() => ({ cfg, ...fake }));
+    const ok = await get(h, "/categoria/perifericos?src=x");
+    assert.equal(ok.status, 200);
+    const html = await ok.text();
+    assert.match(html, /oferta-42/);
+    assert.match(html, /oferta-43/);
+    assert.doesNotMatch(html, /oferta-44/, "a monitor that mentions a keyboard is on the monitors shelf");
+    const q = fake.calls.find((c) => c.text.includes("LIKE ANY("))!;
+    assert.equal(q.params[2], "x");
+    assert.ok((q.params[3] as string[]).includes("% teclado mecanico %"));
+    const moved = await get(h, "/categoria/Perifericos?src=x");
+    assert.equal(moved.status, 301);
+    assert.equal(moved.headers.get("location"), "/categoria/perifericos?src=x");
+    assert.equal((await get(h, "/categoria/nada")).status, 404);
+  });
+
+  it("sitemap lists a category once it has a deal, llms.txt lists them all", async () => {
+    const x = sitemapXml(cfg, [{ id: 3, title: "SSD 1TB", lastmod: "2026-10-27T10:00:00Z" }, { id: 2, title: "SSD 2TB", lastmod: "2026-10-20T10:00:00Z" }]);
+    assert.match(x, /<loc>https:\/\/promo\.example\.workers\.dev\/categoria\/ssd<\/loc><lastmod>2026-10-27T10:00:00Z<\/lastmod>/);
+    assert.doesNotMatch(x, /categoria\/monitores/);
+    const llms = await (await get(createHandler(() => ({ cfg, ...fakeDb(deal()) })), "/llms.txt")).text();
+    assert.match(llms, /\[Monitores\]\(https:\/\/promo\.example\.workers\.dev\/categoria\/monitores\)/);
   });
 });
