@@ -6,7 +6,7 @@ import { trackAiCalls } from "../ai/track.ts";
 import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
 import { decideImage } from "../images.ts";
-import { postImageUrl, swapPreviewImage } from "../preview.ts";
+import { adminPhotoUrl, postImageUrl, swapPreviewImage } from "../preview.ts";
 import { generatedImagesToday, getPost, paidImageSpendThisMonth, recordImageUsage, setPostImage } from "../repo.ts";
 import { sendText } from "../telegram.ts";
 import { imageTools } from "./image-tools.ts";
@@ -36,7 +36,9 @@ try {
       cfg.images,
       {
         title: post.title,
-        imageUrl: post.store_image_url ?? post.image_url,
+        // The admin's photo is the product's real look (often the only one, when the store page was blocked),
+        // also under a scene made from it: a scene is never the input, it has our branding on it.
+        imageUrl: post.has_admin_photo ? adminPhotoUrl(cfg, post.id) : (post.store_image_url ?? post.image_url),
         marketplace: post.marketplace,
         // A coupon has no price of its own.
         offer:
@@ -53,14 +55,18 @@ try {
       },
       { force: mode === "force" },
     );
-    if (decision.kind === "generated") {
+    // The admin may have sent their own photo while this ran (about a minute): "auto" never replaces it.
+    const latest = mode === "auto" ? await getPost(db, postId) : post;
+    if (latest && latest.image_source === "admin" && post.image_source !== "admin") {
+      console.log(`#${post.id}: the admin sent a photo meanwhile, kept it`);
+    } else if (decision.kind === "generated") {
       const updated: PostRow = { ...post, image_source: "generated", image_note: decision.note, image_url: postImageUrl(cfg, post.id) };
       const files = await swapPreviewImage(cfg, db, updated, decision);
       await setPostImage(db, post.id, { url: postImageUrl(cfg, post.id), ...files, source: "generated", note: decision.note });
       console.log(`#${post.id}: new image (${decision.model})`);
     } else if (decision.note) {
-      // Keep an AI scene the post already has; otherwise just record why the store photo stayed.
-      if (post.image_source !== "generated") await setPostImage(db, post.id, null, decision.note);
+      // Keep a photo of the post's own (AI scene or the admin's); otherwise just record why the store photo stayed.
+      if (!post.image_source) await setPostImage(db, post.id, null, decision.note);
       // Only bother the admin when they asked (force) or something is wrong with the photo.
       await tell(`🖼️ #${post.id}: ${escapeHtml(decision.note)}`);
       console.log(`#${post.id}: kept the photo (${decision.note})`);

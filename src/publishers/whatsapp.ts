@@ -102,6 +102,34 @@ export async function sendWhatsApp(
   }
 }
 
+/**
+ * A native WhatsApp poll (one choice) through the gateway. WhatsApp only shows the
+ * votes on the phone, so nothing reads them back: the result comes from Telegram.
+ */
+export async function sendWhatsAppPoll(wa: WA, groupId: string, question: string, options: string[]): Promise<string | undefined> {
+  if (wa.mode === "evolution" && wa.evolution) {
+    const { baseUrl, apiKey, instance } = wa.evolution;
+    const json = await postJson(`${baseUrl}/message/sendPoll/${instance}`, { apikey: apiKey }, {
+      number: groupId,
+      name: question,
+      selectableCount: 1,
+      values: options,
+    });
+    return (json.key as { id?: string } | undefined)?.id;
+  }
+  if (wa.mode === "zapi" && wa.zapi) {
+    const { instanceId, token, clientToken } = wa.zapi;
+    const json = await postJson(`https://api.z-api.io/instances/${instanceId}/token/${token}/send-poll`, { "Client-Token": clientToken }, {
+      phone: groupId,
+      message: question,
+      poll: options.map((name) => ({ name })),
+      pollMaxOptions: 1,
+    });
+    return (json.messageId ?? json.zaapId) as string | undefined;
+  }
+  throw new Error(`WhatsApp mode "${wa.mode}" cannot send polls`);
+}
+
 /** Sends to one group via the configured gateway. Returns the gateway's message id when available. */
 async function sendOnce(
   wa: WA,

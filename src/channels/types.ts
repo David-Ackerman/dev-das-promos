@@ -1,4 +1,4 @@
-import type { Config } from "../config.ts";
+import type { Config, PollAudience } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { InlineButton } from "../telegram.ts";
 import type { Channel, PostRow } from "../types.ts";
@@ -33,6 +33,22 @@ export interface RoundupAbility {
   shareButton?(cfg: Config, roundupId: number): InlineButton;
 }
 
+export interface PollMessage {
+  question: string;
+  /** Option labels, in order. */
+  options: string[];
+  hours: number;
+}
+
+/** The weekly poll (src/polls.ts): which poll this channel takes, how it's sent and, if it can, counted. */
+export interface PollAbility {
+  audience: PollAudience;
+  /** Sends the poll to one target; returns the message id the result is read with later. */
+  send(ctx: SendContext, target: string, poll: PollMessage): Promise<string | undefined>;
+  /** When the poll is due: closes it if the channel needs that and returns the votes per option. Without it, nothing is counted here. */
+  results?(ctx: SendContext, target: string, externalId: string): Promise<number[]>;
+}
+
 /**
  * One place posts go to. The loops in publish.ts, roundup.ts and collect.ts ask what a channel
  * can do instead of which one it is. Adapters never touch a post's status, and run in the Worker (fetch only).
@@ -57,6 +73,7 @@ export interface ChannelAdapter {
   /** Puts a banner (HTML) on a message sent earlier, when the deal is over. */
   markEnded?(cfg: Config, sent: { target: string; externalId: string }, banner: string, post: PostRow, link: string): Promise<void>;
   roundup?: RoundupAbility;
+  poll?: PollAbility;
   /** Each search run: what the admin has to fix, or undefined when fine. */
   healthCheck?(cfg: Config, log: (msg: string) => void): Promise<string | undefined>;
 }

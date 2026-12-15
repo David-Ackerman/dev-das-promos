@@ -10,9 +10,10 @@ import { sendMlBatch } from "./mlbatch.ts";
 import { fetchAmazonCandidates } from "./providers/amazon.ts";
 import { fetchAmazonScrapedCandidates } from "./providers/amazon-scrape.ts";
 import { fetchShopeeCandidates, shopeeAffiliateLink } from "./providers/shopee.ts";
-import { limitedCategory, productFamily, productKind, qualityProblem, topicsForRun } from "./quality.ts";
+import { limitedCategory, nudgeTopics, productFamily, productKind, qualityProblem, topicsForRun } from "./quality.ts";
 import { ADMIN_CAPTION_MINUTES, NEEDS_ADMIN, nicheFit, reviewCaption, writeReviewedCaption } from "./review.ts";
 import {
+  activePollWinner,
   createPost,
   dbNow,
   expireStalePending,
@@ -208,8 +209,11 @@ export async function runCollect(
   const sources: [string, () => Promise<Candidate[]>][] = [];
   // A few broad topics per run, different each run and per store: a mix of everything over the day.
   const { topics, topicsPerRun } = cfg.selection;
-  const amazonTopics = topicsForRun(topics, topicsPerRun, Date.now(), 0);
-  const shopeeTopics = topicsForRun(topics, topicsPerRun, Date.now(), 1);
+  // The category the groups voted for (src/polls.ts), once the admin applied it: one topic of it per run.
+  const voted = opts.dryRun ? undefined : await activePollWinner(db, "groups").catch(() => undefined);
+  if (voted) log(`Groups' poll winner: ${voted} (one topic of it per store this run)`);
+  const amazonTopics = nudgeTopics(topicsForRun(topics, topicsPerRun, Date.now(), 0), topics, voted, Date.now(), 0);
+  const shopeeTopics = nudgeTopics(topicsForRun(topics, topicsPerRun, Date.now(), 1), topics, voted, Date.now(), 1);
   if (cfg.amazon) {
     const amazon = { ...cfg.amazon, keywords: amazonTopics };
     sources.push(["Amazon", () => (deps.fetchAmazon ?? fetchAmazonCandidates)(amazon)]);

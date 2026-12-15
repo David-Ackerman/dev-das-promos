@@ -11,6 +11,7 @@ import { generateCaption } from "../src/ai.ts";
 import { getStats } from "../src/repo.ts";
 import { createHandler } from "../src/http.ts";
 import { migrate } from "../src/migrate.ts";
+import { askText } from "../src/manual.ts";
 import { flagEndedDeals, releaseUncaptioned } from "../src/publish.ts";
 import type { Candidate } from "../src/types.ts";
 import { mockFetch, telegramRoute, testConfig } from "./helpers.ts";
@@ -1400,6 +1401,39 @@ describe("full flow", { skip: !hasDb && "no test database" }, () => {
       assert.deepEqual([post.price_cents, post.original_price_cents], [34990, 49990]);
       assert.equal(post.marketplace, "amazon");
       assert.match(f.to("sendMessage").filter((c) => c.body.chat_id === "111").at(-1)!.body.text, /Prévia #\d+<\/b> · Amazon · -30%/);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it("keeps the admin's photo as the picture of a post whose page Amazon blocked", async () => {
+    const cfg = testConfig({ AMAZON_PARTNER_TAG: "meu-20" });
+    const link = `https://link.amazon/foto-${suffix}`;
+    const f = mockFetch([
+      ["link.amazon", () => new Response("To discuss automated access to Amazon data please contact…", { status: 503 })],
+      ["api.telegram.org", telegramRoute()],
+      ["chat/completions", ai],
+    ]);
+    try {
+      const photo = [{ file_id: `small-${suffix}`, width: 90, height: 90 }, { file_id: `big-${suffix}`, width: 1280, height: 1280 }];
+      await createHandler(() => ({ cfg, db })).fetch(
+        new Request("https://w/telegram/webhook", {
+          method: "POST",
+          headers: { "x-telegram-bot-api-secret-token": "secret_secret_secret" },
+          body: JSON.stringify({ update_id: 1, message: { message_id: 62, chat: { id: 111, type: "private" }, from: { id: 111 }, text: "349,90 Echo Pop", reply_to_message: { message_id: 63, caption: askText(link, "Amazon", true, true, undefined, true), photo } } }),
+        }),
+        {},
+        ctx,
+      );
+      await flush();
+      const post = (await postByLink(link))!;
+      const [row] = await db.query<{ image_url: string; image_file_id: string; image_source: string; image_price_cents: number | null }>(
+        `SELECT image_url, image_file_id, image_source, image_price_cents FROM posts WHERE id = $1`,
+        [post.id],
+      );
+      assert.deepEqual(row, { image_url: `https://promo.example.workers.dev/img/${post.id}.jpg`, image_file_id: `big-${suffix}`, image_source: "admin", image_price_cents: null });
+      const [shown] = await db.query<{ image_url: string }>(`SELECT COALESCE(p.image_url, pr.image_url) AS image_url FROM posts p JOIN products pr ON pr.id = p.product_id WHERE p.id = $1`, [post.id]);
+      assert.equal(shown!.image_url, row!.image_url, "the channels get /img/<id>.jpg");
     } finally {
       f.restore();
     }

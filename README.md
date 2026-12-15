@@ -40,11 +40,13 @@ Everything runs on free plans: **GitHub Actions**, **Cloudflare Workers** and **
 
 **Weekly Top 10.** Sundays at 18h (Brasília) the bot sends you the week's most-clicked live deals as one message, with **✅ Enviar nos grupos** and **❌ Descartar**. Each group gets its own tracked links, and there's a 📲 button for WhatsApp. `/resumo` makes one any time.
 
+**Weekly polls.** Two independent polls, each with its own time: one for the groups (`POLL_GROUPS_AT`, default Wednesday 19h: Telegram, plus WhatsApp with Evolution/Z-API) and one for X (`POLL_X_AT`, default Thursday 12h, only with the X API). The options are the 3 categories that audience clicked most plus 1 that showed up little. You get a preview first (**✅ Enviar** / **❌ Descartar**); when it closes (`POLL_GROUPS_HOURS`, `POLL_X_HOURS`) you get the result, and **✅ Aplicar** makes the winner count for `POLL_WINNER_DAYS`: the groups' winner gets one search topic in every run, X's winner lets that category's Shopee deals into X's extra slots too (Amazon and Mercado Livre deals already get in; `X_DAILY_POSTS` and the budget still apply; only with `X_MODE=thread`, the mode that picks which deals go to X). `/enquete` (or `/enquete x`) makes one any time; `POLL_X_AT=off` turns one off.
+
 **Public page.** The Worker's main address (your `PUBLIC_BASE_URL`) shows the live deals of the last 7 days, with your affiliate links tracked as the "web" channel. Set `SITE_NAME`, and `SITE_TELEGRAM_URL` / `SITE_WHATSAPP_URL` (group invite links) to show "join" buttons, plus `SITE_X_URL` / `SITE_TIKTOK_URL` for your profiles. Tapping a deal's photo or title opens its own page with the price history and similar products. Share it in your bio.
 
 Each preview also tells you, from our own price history, whether the deal is real: **📉** lowest price we've seen in 30 days, **↔️** same price as before, or **⚠️** it was recently cheaper (with the price). Only you see that line.
 
-Bot commands: `/stats 7` shows clicks per channel, per group, per store, the best hours and the top products. `/pendentes` lists posts waiting for you. `/fila` shows the queue. `/resumo` builds the weekly Top 10. `/buscar` looks for deals right now. `/id` shows the id of the chat it's sent in, which you need when setting up groups.
+Bot commands: `/stats 7` shows clicks per channel, per group, per store, the best hours and the top products. `/pendentes` lists posts waiting for you. `/fila` shows the queue. `/resumo` builds the weekly Top 10. `/enquete` proposes the weekly poll now. `/buscar` looks for deals right now. `/id` shows the id of the chat it's sent in, which you need when setting up groups.
 
 ## Setup (one time, about 30 minutes)
 
@@ -144,8 +146,9 @@ Store photos on a plain white background (every Amazon main photo) look flat in 
 - A free vision model (Gemini's free tier) does the check; only the swap itself costs money (a few US cents per image, at most `IMAGE_DAILY_LIMIT` a day).
 - The preview shows which photo it uses and why. **🖼️ Nova imagem** makes another one (in GitHub Actions, about a minute), **↩️ Foto da loja** goes back to the original.
 - Links you send to the bot get the same treatment right after the preview arrives.
+- **Your own photo:** send the link as the caption of a photo, attach a photo to your answer when the bot asks for price and name (Amazon often blocks the page, so those posts have no store photo), or reply to any preview with a photo. It's used as sent: no price drawn on it and no automatic AI scene (🖼️ still makes one if you ask).
 - When no image model delivers, the **real product is cut out and put on the channel's background**. A small AI model does the cutting inside GitHub Actions: free, no key, about 224 MB downloaded once and kept between runs. If the cut can't be made or looks wrong, the whole photo goes on a white card instead. That picture has the logo, the slogan, the price, the discount and the store. If the price changes before the post goes out, the same picture without the price is published. If Telegram won't take the picture after three tries, the search skips the product instead of showing the white photo. To use your own brand, replace `src/jobs/assets/logo.png` and the colours and slogan in `src/jobs/brand-art.ts`.
-- AI images are kept in Telegram and served at `/img/<id>.jpg`, so the groups, WhatsApp, X and the site all use the same picture.
+- AI images and your photos are kept in Telegram and served at `/img/<id>.jpg`, so the groups, WhatsApp, X and the site all use the same picture.
 
 ## Amazon without the API (optional, off by default)
 `AMAZON_SCRAPE=on` makes the search read public Amazon search pages for your `AMAZON_SCRAPE_QUERIES` and post the biggest discounts with your link (`amazon.com.br/dp/<ASIN>?tag=<your tag>`). It's polite (one page per term, a few seconds apart, stops at the first captcha), but know the risks before turning it on:
@@ -182,7 +185,7 @@ Set `CAMPAIGN_TAG` (e.g. `11.11 A maior liquida do ano`), `CAMPAIGN_HASHTAG` (`1
 
 ## Search engines and AI assistants
 
-Every published deal gets its own page (`/oferta/123-nome-do-produto`) with the price history and Product structured data, plus `sitemap.xml`, an RSS feed (`/feed.xml`), `llms.txt`, an MCP server for AI agents (`/mcp`) and a JSON API (`/api/ofertas`, `/openapi.json`). Set `INDEXNOW_KEY` so new deals reach Bing (and ChatGPT search) within minutes. The one-time steps (Search Console, Bing, MCP registry, ChatGPT GPT) are in [docs/AI-DISCOVERY.md](docs/AI-DISCOVERY.md).
+Every published deal gets its own page (`/oferta/123-nome-do-produto`) with the price history and Product structured data, each category its own page (`/categoria/ssd`, `/categoria/monitores`…, rules in `src/categories.ts`), plus `sitemap.xml`, an RSS feed (`/feed.xml`), `llms.txt`, an MCP server for AI agents (`/mcp`) and a JSON API (`/api/ofertas`, `/openapi.json`). Set `INDEXNOW_KEY` so new deals reach Bing (and ChatGPT search) within minutes. The one-time steps (Search Console, Bing, MCP registry, ChatGPT GPT) are in [docs/AI-DISCOVERY.md](docs/AI-DISCOVERY.md).
 
 ## What we track
 - Every channel and every group gets its **own** `/go/<code>` link, so you can compare Telegram group A, group B, WhatsApp and X.
@@ -230,7 +233,9 @@ src/
   manual.ts         links you send to the bot -> product -> preview       (Worker)
   coupon.ts         /cupom: parse, how-to-use steps, validity             (Worker)
   schedule.ts       publishing queue timing; pricecheck.ts re-reads prices
-  site.ts           public deals page; roundup.ts weekly Top 10           (Worker)
+  site.ts           public pages (home, deal, category); roundup.ts Top 10 (Worker)
+  polls.ts          weekly polls for the groups and for X                 (Worker)
+  categories.ts     category shelves and categoryOf(title)                (Worker)
   seo.ts mcp.ts     sitemap, feed, llms.txt; MCP server and JSON API      (Worker)
   ai/               chat client, AI tasks and their prompts, image models
   ai.ts review.ts   captions; the second AI that checks them and the channel's theme

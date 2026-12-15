@@ -46,6 +46,8 @@ export interface Config {
     /** X's per-request prices (pay-per-use); update if X changes them. */
     postCostUsd: number;
     linkPostCostUsd: number;
+    /** Reading a post back (the weekly poll's result). */
+    readCostUsd: number;
     /** "thread": Shopee products get extra slots only when the title has one of these. */
     shopeeExtraWords: string[];
   };
@@ -108,6 +110,41 @@ export interface Config {
   /** Sale-day campaign (e.g. 11.11): slogan on posts and the site, hourly searches, "Top do dia". Off after `until`. */
   campaign?: Campaign;
   githubDispatch?: { token: string; repo: string; workflow: string; ref: string };
+  /** Weekly polls (src/polls.ts): one for the groups (Telegram + WhatsApp), one for X, each on its own schedule. */
+  polls: PollSettings;
+}
+
+export type PollAudience = "groups" | "x";
+
+export interface PollSchedule {
+  /** When the preview goes to the admin (Brasília); undefined = this poll is off. */
+  at?: { day: number; hour: number };
+  /** How long the poll stays open once sent. */
+  hours: number;
+}
+
+export interface PollSettings {
+  groups: PollSchedule;
+  x: PollSchedule;
+  /** How long an applied winner steers the searches (groups) or X's slots (x). */
+  winnerDays: number;
+}
+
+const WEEKDAYS: Record<string, number> = {
+  sun: 0, dom: 0, mon: 1, seg: 1, tue: 2, ter: 2, wed: 3, qua: 3, thu: 4, qui: 4, fri: 5, sex: 5, sat: 6, sab: 6,
+};
+
+/** POLL_GROUPS_AT / POLL_X_AT: "WED 19" or "qua 19h" (Brasília); "off" turns that poll off; empty = `fallback`. */
+export function parsePollAt(name: string, raw: string | undefined, fallback: string): PollSchedule["at"] {
+  const value = (raw?.trim() || fallback).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (["off", "no", "0", "false", "nao"].includes(value)) return undefined;
+  const m = value.match(/^([a-z]{3})[a-z-]*\s+(\d{1,2})(?:h|:00)?$/);
+  const day = m ? WEEKDAYS[m[1]!] : undefined;
+  const hour = m ? Number(m[2]) : NaN;
+  if (day === undefined || !(hour >= 0 && hour <= 23)) {
+    throw new Error(`${name} must look like "WED 19" or "qua 19h" (Brasília), or "off" (got "${raw}")`);
+  }
+  return { day, hour };
 }
 
 export interface ImageConfig {
@@ -248,6 +285,7 @@ export function loadConfig(env: Env): Config {
       monthlyBudgetUsd: Math.max(0, num(env.X_MONTHLY_BUDGET_USD, 10)),
       postCostUsd: num(env.X_POST_COST_USD, 0.015),
       linkPostCostUsd: num(env.X_LINK_POST_COST_USD, 0.2),
+      readCostUsd: num(env.X_READ_COST_USD, 0.005),
       shopeeExtraWords: list(
         env.X_SHOPEE_EXTRA_WORDS ||
           "placa de vídeo,placa de video,placa-mãe,placa mae,processador,memória ram,memoria ram,ssd nvme,fonte de alimentação,water cooler",
@@ -300,6 +338,12 @@ export function loadConfig(env: Env): Config {
     // Off by default (the owner's choice); POST_FOOTER="#publi · link de afiliado" turns it back on.
     footer: env.POST_FOOTER?.trim() ?? "",
     campaign: parseCampaign(env.CAMPAIGN_TAG, env.CAMPAIGN_HASHTAG, env.CAMPAIGN_UNTIL),
+    polls: {
+      groups: { at: parsePollAt("POLL_GROUPS_AT", env.POLL_GROUPS_AT, "WED 19"), hours: Math.min(168, Math.max(1, int(env.POLL_GROUPS_HOURS, 48))) },
+      // X closes its polls by itself, at most 7 days after posting.
+      x: { at: parsePollAt("POLL_X_AT", env.POLL_X_AT, "THU 12"), hours: Math.min(168, Math.max(1, int(env.POLL_X_HOURS, 24))) },
+      winnerDays: Math.min(30, Math.max(1, int(env.POLL_WINNER_DAYS, 7))),
+    },
   };
 
   if (env.AMAZON_CLIENT_ID && env.AMAZON_CLIENT_SECRET) {

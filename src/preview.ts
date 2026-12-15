@@ -52,7 +52,7 @@ export function previewHtml(cfg: Config, post: PostRow, header?: string): string
         : post.ai_model === NO_CAPTION
           ? "\n✍️ Sem legenda (ninguém escreveu a tempo): sai só com nome e preço."
           : "") +
-      `${post.image_note ? `\n${post.image_source === "generated" ? "" : "⚠️ "}${escapeHtml(post.image_note)}` : ""}`;
+      `${post.image_note ? `\n${post.image_source ? "" : "⚠️ "}${escapeHtml(post.image_note)}` : ""}`;
   const body = renderTelegram(renderInput(cfg, post, `${cfg.publicBaseUrl}/go/•••••••`));
   return `${top}\n➖➖➖➖➖➖\n${body}`;
 }
@@ -61,7 +61,9 @@ export function previewHtml(cfg: Config, post: PostRow, header?: string): string
 function imageRow(post: PostRow, cfg?: Config): Keyboard {
   if (!cfg?.images.model || !(post.store_image_url ?? post.image_url)) return [];
   const row = [{ text: "🖼️ Nova imagem", callback_data: `g:${post.id}` }];
-  if (post.image_source === "generated") row.push({ text: "↩️ Foto da loja", callback_data: `o:${post.id}` });
+  // Back to the original: the admin's photo under an AI scene, else the store's.
+  const back = post.image_source === "generated" && post.has_admin_photo ? "↩️ Minha foto" : post.image_source && post.store_image_url ? "↩️ Foto da loja" : undefined;
+  if (back) row.push({ text: back, callback_data: `o:${post.id}` });
   return [row];
 }
 
@@ -135,9 +137,12 @@ export async function swapPreviewPhoto(cfg: Config, db: Db, post: PostRow, photo
   const chatId = post.preview_chat_id ?? cfg.telegram.adminChatId;
   let messageId: number;
   let fileId: string | undefined;
+  // A long text can't be a caption: sendPost then sends text, and the preview must be saved as text.
+  let hasPhoto = true;
   if (typeof photo === "string") {
     const sent = await sendPost(token, chatId, html, photo, keyboard);
     messageId = sent.messageId;
+    hasPhoto = sent.hasPhoto;
   } else {
     const sent = await sendPhotoFile(token, chatId, photo, html, keyboard);
     messageId = sent.messageId;
@@ -146,7 +151,7 @@ export async function swapPreviewPhoto(cfg: Config, db: Db, post: PostRow, photo
   if (post.preview_message_id) {
     await tg(token, "deleteMessage", { chat_id: chatId, message_id: Number(post.preview_message_id) }).catch(() => {});
   }
-  await setPreview(db, post.id, chatId, messageId, true);
+  await setPreview(db, post.id, chatId, messageId, hasPhoto);
   return fileId;
 }
 
@@ -209,6 +214,14 @@ export function retryKeyboard(post: PostRow): Keyboard {
 export const EDIT_HINT =
   "💡 Para usar o seu próprio texto, toque ✏️ Meu texto na prévia (ou responda à prévia com o texto).";
 
+/** Preview line for a photo the admin sent (posts.image_source = 'admin'). */
+export const ADMIN_PHOTO_NOTE = "📷 Foto enviada por você";
+
+/** The admin's own photo for a post, even under an AI scene made from it (/img/<id>-admin.jpg). */
+export function adminPhotoUrl(cfg: Config, postId: number): string {
+  return `${cfg.publicBaseUrl}/img/${postId}-admin.jpg`;
+}
+
 /** The Worker's address for a post's own photo (served from Telegram, see /img in http.ts). */
 export function postImageUrl(cfg: Config, postId: number): string {
   return `${cfg.publicBaseUrl}/img/${postId}.jpg`;
@@ -237,7 +250,7 @@ export async function sendPreview(cfg: Config, db: Db, post: PostRow, image?: Im
   }
   const note = image?.note;
   if (note) await setPostImage(db, post.id, null, note);
-  const shown = { ...post, image_note: note ?? null };
+  const shown = { ...post, image_note: note ?? post.image_note ?? null };
   const { messageId, hasPhoto } = await sendPost(
     cfg.telegram.botToken,
     cfg.telegram.adminChatId,

@@ -83,6 +83,8 @@ export interface PostRow {
   store_image_url?: string | null;
   /** "generated" = AI scene; null = store photo. */
   image_source?: string | null;
+  /** The admin sent a photo for this post (kept apart from an AI scene made from it; /img/<id>-admin.jpg). */
+  has_admin_photo?: boolean;
   /** Why the photo is what it is (shown to the admin in the preview). */
   image_note?: string | null;
   product_url: string;

@@ -48,7 +48,8 @@ up to date when you add a route, cron, workflow, table or provider).
   `AMAZON_SCRAPE=on`, which the owner chose knowing it can conflict with the
   Associates agreement). Keep it off by default and polite (few requests,
   pauses, stop at the first captcha); never crawl Amazon anywhere else.
-- Photos: a post's own photo (AI scene) lives in Telegram (`posts.image_file_id`)
+- Photos: a post's own photo (AI scene, or one the admin sent: `image_source = 'admin'`,
+  used as sent, never auto-replaced) lives in Telegram (`posts.image_file_id`)
   and is served at `/img/<id>.jpg`; `posts.image_url` points there and
   `POST_SELECT` returns it as `image_url` (else the store photo). The image
   model must keep the product identical and add no text (`src/images.ts`). A
@@ -60,6 +61,13 @@ up to date when you add a route, cron, workflow, table or provider).
   never over the scene), so each is kept twice, with and without:
   `postImageFileId` serves the one without when the price changed.
   Mercado Livre is read only through its official API.
+- The admin's photo (`image_source = 'admin'`) is also kept in `posts.admin_file_id`:
+  it is the image job's input and what "↩️ Minha foto" brings back, never our
+  branded picture. An `auto` image job never replaces it.
+- Weekly polls (`src/polls.ts`) go out only after the admin's ✅, and a winner counts
+  only after a second ✅ (for `POLL_WINNER_DAYS`). Say exactly what a winner does:
+  the groups' adds a search topic; X's only opens X's extra slots (soft, never
+  holds a slot, only in `X_MODE=thread`).
 - Coupons (`/cupom`, `src/coupon.ts`) are posts with `kind = 'coupon'`,
   `price_cents = 0` and their details in `posts.coupon` (jsonb). Product-only
   queries (site cards, deal pages, sitemap, roundup, price re-checks) must

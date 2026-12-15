@@ -10,7 +10,8 @@ Written 2026-10-27.
 | **Deal pages** `/oferta/:id-:slug` | One indexable URL per deal with the price history chart and plain-text facts ("menor preço que registramos…"). This is what Google, Bing and AI assistants can actually cite; the home page alone only ever shows "today". Ended deals keep their page for "histórico de preço X" searches. | `src/site.ts` (`dealPage`), `src/http.ts` |
 | **Structured data** | `Product` + `Offer` (only while live) + `BreadcrumbList` on deal pages; `WebSite`, `Organization`, `ItemList` on the home page. | `src/site.ts` |
 | **`robots.txt`** | Everyone allowed except tracked redirects; AI crawlers named explicitly (OAI-SearchBot, Claude-SearchBot, PerplexityBot…); points to the sitemap. | `src/seo.ts` |
-| **`sitemap.xml`** | Home + deal pages of the last 180 days. | `src/seo.ts` |
+| **Category pages** `/categoria/:slug` | One page per niche shelf (SSD, monitores, games…): live deals plus links to the recent ones' price history, for searches like "ofertas de SSD NVMe". Categories and title rules in `src/categories.ts`. | `src/site.ts` (`categoryPage`), `src/http.ts` |
+| **`sitemap.xml`** | Home, categories that have deals, deal pages of the last 180 days. | `src/seo.ts` |
 | **`feed.xml`** (RSS) | Lets feed readers, IFTTT/Zapier, Telegram RSS bots and aggregators pick up every deal. Links carry `?src=rss`. | `src/seo.ts` |
 | **`llms.txt`** | Markdown summary for LLMs: what the site is, how to query it, the live deals. | `src/seo.ts` |
 | **IndexNow** | Every newly published deal page is pushed to Bing (ChatGPT search leans on it), Yandex, Seznam, Naver within minutes. Needs `INDEXNOW_KEY`. | `pingIndexNow` in `src/seo.ts`, called from `finishPublishing` |

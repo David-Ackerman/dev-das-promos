@@ -1,8 +1,9 @@
 import type { Config } from "../config.ts";
 import { renderInput } from "../preview.ts";
-import { postTweet, uploadProductImage } from "../publishers/x.ts";
+import { categoryOf } from "../categories.ts";
+import { postTweet, readTweetPoll, uploadProductImage } from "../publishers/x.ts";
 import { renderX } from "../render.ts";
-import { recordXUsage, type XUsage, xUsage } from "../repo.ts";
+import { activePollWinner, recordXUsage, type XUsage, xUsage } from "../repo.ts";
 import type { PostRow } from "../types.ts";
 import { errorMessage, hasAnyWord, sleep } from "../util.ts";
 import type { ChannelAdapter, SendContext, Sent } from "./types.ts";
@@ -19,25 +20,30 @@ function daysInMonthBrasilia(now = new Date()): number {
   return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 0)).getUTCDate();
 }
 
+/** Does `cost` fit today's share (budget ÷ days in the month) and what's left of the month? */
+export function fitsXBudget(cfg: Config, usage: XUsage, cost: number, now = new Date()): boolean {
+  const daily = cfg.x.monthlyBudgetUsd / daysInMonthBrasilia(now);
+  return usage.spentMonthUsd + cost <= cfg.x.monthlyBudgetUsd + 1e-9 && usage.spentTodayUsd + cost <= daily + 1e-9;
+}
+
 /**
  * X_MODE=thread rules, so X stays inside X_MONTHLY_BUDGET_USD:
  * - at most X_DAILY_POSTS posts a day;
  * - each store's first deal of the day gets a slot; extra slots go to Amazon /
- *   Mercado Livre, and to Shopee only for niche hardware (X_SHOPEE_EXTRA_WORDS);
+ *   Mercado Livre, and to Shopee only for niche hardware (X_SHOPEE_EXTRA_WORDS) or the
+ *   category X's weekly poll picked (`favored`, src/polls.ts; soft: no slot is held for it);
  * - spending is capped per day (budget ÷ days in the month) and per month; every
  *   post carries its link reply ($0.20), so one that doesn't fit stays off X.
  */
-export function planXPost(cfg: Config, post: PostRow, usage: XUsage, now = new Date()): XPlan {
+export function planXPost(cfg: Config, post: PostRow, usage: XUsage, now = new Date(), favored?: string): XPlan {
   const x = cfg.x;
   if (usage.postsToday >= x.dailyPosts) return { post: false, reply: false, reason: `limite de ${x.dailyPosts} posts por dia` };
   const firstOfStore = !usage.byStoreToday[post.marketplace];
-  if (!firstOfStore && post.marketplace === "shopee" && !hasAnyWord(post.title, x.shopeeExtraWords)) {
+  const isFavored = !!favored && categoryOf(post.title)?.slug === favored;
+  if (!firstOfStore && post.marketplace === "shopee" && !isFavored && !hasAnyWord(post.title, x.shopeeExtraWords)) {
     return { post: false, reply: false, reason: "já teve Shopee hoje e este não é hardware do nicho" };
   }
-  const daily = x.monthlyBudgetUsd / daysInMonthBrasilia(now);
-  const fits = (cost: number) =>
-    usage.spentMonthUsd + cost <= x.monthlyBudgetUsd + 1e-9 && usage.spentTodayUsd + cost <= daily + 1e-9;
-  if (!fits(x.postCostUsd + x.linkPostCostUsd)) return { post: false, reply: false, reason: "orçamento do X para hoje/mês" };
+  if (!fitsXBudget(cfg, usage, x.postCostUsd + x.linkPostCostUsd, now)) return { post: false, reply: false, reason: "orçamento do X para hoje/mês" };
   return { post: true, reply: true };
 }
 
@@ -90,7 +96,8 @@ export const x: ChannelAdapter = {
 
   async canPublish({ cfg, db }, post) {
     if (cfg.x.mode !== "thread") return true;
-    const plan = planXPost(cfg, post, await xUsage(db));
+    const favored = await activePollWinner(db, "x").catch(() => undefined);
+    const plan = planXPost(cfg, post, await xUsage(db), new Date(), favored);
     return plan.post || (plan.reason ?? "fora das regras do X");
   },
   async send(ctx, _target, post, link) {
@@ -99,4 +106,23 @@ export const x: ChannelAdapter = {
     return { externalId: await postTweet(ctx.cfg.x.credentials!, text) };
   },
   shareButton: (cfg, code) => ({ text: "🐦 Postar no X", url: `${cfg.publicBaseUrl}/x/${code}` }),
+
+  // X's own weekly poll (API modes only; X closes it by itself). It costs a post without a
+  // link, inside the same budget as the deals, but doesn't take one of X_DAILY_POSTS.
+  poll: {
+    audience: "x",
+    async send({ cfg, db }, _target, poll) {
+      if (!fitsXBudget(cfg, await xUsage(db), cfg.x.postCostUsd)) throw new Error("orçamento do X para hoje/mês");
+      const id = await postTweet(cfg.x.credentials!, poll.question, { poll: { options: poll.options, minutes: Math.min(10_080, poll.hours * 60) } });
+      await recordXUsage(db, null, "poll", cfg.x.postCostUsd);
+      return id;
+    },
+    async results({ cfg, db }, _target, externalId) {
+      const { votes, closed } = await readTweetPoll(cfg.x.credentials!, externalId);
+      await recordXUsage(db, null, "read", cfg.x.readCostUsd);
+      // X's timer started a moment before ours: not closed yet means "ask again next hour".
+      if (!closed) throw new Error("o X ainda não fechou a enquete");
+      return votes;
+    },
+  },
 };

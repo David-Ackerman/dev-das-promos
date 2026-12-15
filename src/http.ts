@@ -4,12 +4,14 @@ import { activeCampaign, type Config, type Env } from "./config.ts";
 import type { Db } from "./db.ts";
 import { publishDue, releaseUncaptioned } from "./publish.ts";
 import { goUrl } from "./render.ts";
-import { dealDetail, findDeals, getPost, postImageFileId, priceHistory, recordClick, recordSiteView, resolveLink, similarDeals, siteCoupons, siteDeals, sitemapDeals } from "./repo.ts";
+import { categoryBySlug, categoryPath } from "./categories.ts";
+import { adminPhotoFileId, categoryDeals, dealDetail, findDeals, getPost, postImageFileId, priceHistory, recordClick, recordSiteView, resolveLink, similarDeals, siteCoupons, siteDeals, sitemapDeals } from "./repo.ts";
 import { sendText, telegramFileUrl } from "./telegram.ts";
 import { whatsappShareUrl, xSharePage, xShareText } from "./share.ts";
-import { dealPage, dealPath, privacyPage, sitePage, siteSource, slugify } from "./site.ts";
+import { categoryPage, dealPage, dealPath, privacyPage, sitePage, siteSource, slugify } from "./site.ts";
 import { isIndexNowKeyPath, llmsTxt, robotsTxt, rssXml, sitemapXml } from "./seo.ts";
 import { handleApi, handleMcp, openApi } from "./mcp.ts";
+import { pollTick } from "./polls.ts";
 import { proposeRoundup, roundupWhatsAppUrl } from "./roundup.ts";
 import { isValidCode, sha256Hex, titleKeywords } from "./util.ts";
 
@@ -17,6 +19,7 @@ import { isValidCode, sha256Hex, titleKeywords } from "./util.ts";
  * Cloudflare Worker (free plan). Routes:
  *   GET  /, /ofertas        public page with the live deals
  *   GET  /oferta/:id-:slug  one deal: price history, Product structured data
+ *   GET  /categoria/:slug   one category's live deals and recent price history (src/categories.ts)
  *   GET  /sitemap.xml, /feed.xml, /llms.txt, /robots.txt   for search engines and AI assistants
  *   POST /mcp               MCP server for AI agents (src/mcp.ts)
  *   GET  /api/ofertas[/:id], /openapi.json   JSON search for AI agents / GPT actions
@@ -25,7 +28,7 @@ import { isValidCode, sha256Hex, titleKeywords } from "./util.ts";
  *   GET  /wa/:code          opens WhatsApp with the post text ready to send
  *   GET  /x/:code           page to copy the X post or open it in the X app
  *   GET  /wr/:id            opens WhatsApp with the weekly roundup ready to send
- *   GET  /img/:id.jpg       a post's own photo (AI scene), streamed from Telegram (:id-plain.jpg = without the price)
+ *   GET  /img/:id.jpg       a post's own photo (AI scene or the admin's), streamed from Telegram (:id-plain.jpg = without the price, :id-admin.jpg = the admin's photo)
  *   POST /telegram/webhook  your bot's buttons and commands
  *   GET  /health
  * Plus crons (wrangler.toml): QUEUE_CRON publishes queued posts when their time
@@ -40,9 +43,11 @@ export const QUEUE_CRON = "*/5 * * * *";
  */
 export const ROUNDUP_CRON = "0 21 * * SUN";
 /**
- * Every hour at :37. Does nothing unless a campaign (CAMPAIGN_TAG + CAMPAIGN_UNTIL)
- * is on; then it starts an extra deal search inside POSTING_HOURS, and at 12h and
- * 19h Brasília it also proposes the "Top do dia" for approval.
+ * Every hour at :37. Weekly polls: proposes each one at its time (POLL_GROUPS_AT,
+ * POLL_X_AT) and closes the due ones (src/polls.ts); one cron for all of that, since
+ * Cloudflare's free plan allows only a few. During a campaign (CAMPAIGN_TAG +
+ * CAMPAIGN_UNTIL) it also starts an extra deal search inside POSTING_HOURS, and at
+ * 12h and 19h Brasília proposes the "Top do dia" for approval.
  */
 export const CAMPAIGN_CRON = "37 * * * *";
 export const CAMPAIGN_ROUNDUP_HOURS = [12, 19];
@@ -123,6 +128,21 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
         ]);
         return text(dealPage(cfg, d, history, similar), "text/html");
       }
+      const cat = path.match(/^\/categoria\/([^/]{1,40})$/);
+      if (cat && isRead) {
+        const category = categoryBySlug(cat[1]!.toLowerCase());
+        if (!category) return new Response("Categoria não encontrada", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+        // One URL per category: /categoria/SSD moves to /categoria/ssd (keeping ?src=).
+        if (cat[1] !== category.slug) return new Response(null, { status: 301, headers: { location: `${categoryPath(category)}${url.search}` } });
+        const { db, cfg } = getDeps(env);
+        const source = siteSource(url.searchParams.get("src"), request.headers.get("referer"));
+        const ua = request.headers.get("user-agent") ?? "";
+        if (request.method === "GET" && ua && !BOT_UA.test(ua)) {
+          ctx.waitUntil(recordSiteView(db, source).catch((e) => console.error("site view log failed", e)));
+        }
+        const { live, past } = await categoryDeals(db, category, { days: 90, limit: 60, maxLive: 24, source });
+        return text(categoryPage(cfg, category, live, past), "text/html");
+      }
       if ((path === "/" || path === "/ofertas") && (request.method === "GET" || request.method === "HEAD")) {
         const { db, cfg } = getDeps(env);
         const source = siteSource(url.searchParams.get("src"), request.headers.get("referer"));
@@ -136,10 +156,10 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
         });
       }
 
-      const img = path.match(/^\/img\/(\d{1,9})(-plain)?(?:\.jpg)?$/);
+      const img = path.match(/^\/img\/(\d{1,9})(-plain|-admin)?(?:\.jpg)?$/);
       if (img && (request.method === "GET" || request.method === "HEAD")) {
         const { db, cfg } = getDeps(env);
-        const fileId = await postImageFileId(db, Number(img[1]), Boolean(img[2]));
+        const fileId = img[2] === "-admin" ? await adminPhotoFileId(db, Number(img[1])) : await postImageFileId(db, Number(img[1]), img[2] === "-plain");
         if (!fileId) return new Response("Not found", { status: 404 });
         // The download URL carries the bot token: fetched here, never sent to the client.
         const file = await fetch(await telegramFileUrl(cfg.telegram.botToken, fileId));
@@ -228,6 +248,7 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
         return;
       }
       if (event.cron === CAMPAIGN_CRON) {
+        ctx.waitUntil(pollTick(cfg, db).catch((e: unknown) => console.error("poll tick failed", e)));
         const tick = campaignTick(cfg, new Date());
         if (tick.roundup) ctx.waitUntil(proposeRoundup(cfg, db).catch((e: unknown) => console.error("campaign roundup failed", e)));
         if (!tick.collect) return;

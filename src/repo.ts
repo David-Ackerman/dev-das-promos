@@ -1,8 +1,10 @@
 import type { AiCall } from "./ai/client.ts";
+import type { PollAudience } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { SiteDeal } from "./site.ts";
+import { type Category, categoryOf } from "./categories.ts";
 import type { Candidate, Channel, Coupon, Marketplace, PostRow } from "./types.ts";
-import { randomCode } from "./util.ts";
+import { normalizeWords, randomCode } from "./util.ts";
 
 const POST_SELECT = `
   SELECT p.id, p.product_id, p.ref, p.status, p.price_cents, p.original_price_cents,
@@ -13,7 +15,7 @@ const POST_SELECT = `
          to_char(p.valid_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS valid_until,
          pr.marketplace, pr.external_id, pr.title,
          COALESCE(p.image_url, pr.image_url) AS image_url, pr.image_url AS store_image_url,
-         p.image_source, p.image_note, pr.product_url
+         p.image_source, p.image_note, pr.product_url, (p.admin_file_id IS NOT NULL) AS has_admin_photo
   FROM posts p JOIN products pr ON pr.id = p.product_id`;
 
 export async function upsertProduct(db: Db, c: Candidate): Promise<number> {
@@ -327,6 +329,28 @@ export async function setPostImage(
   );
 }
 
+/**
+ * The admin's photo becomes the post's picture, and is also kept on its own
+ * (admin_file_id) so an AI scene made from it can be undone and redone from it.
+ */
+export async function setAdminPhoto(db: Db, postId: number, photo: { url: string; fileId: string; note: string }): Promise<void> {
+  await db.query(
+    `UPDATE posts SET admin_file_id = $3, image_url = $2, image_file_id = $3, image_source = 'admin', image_note = $4,
+            image_price_cents = NULL, image_plain_file_id = NULL WHERE id = $1`,
+    [postId, photo.url, photo.fileId, photo.note],
+  );
+}
+
+/** "↩️ Foto da loja" over the admin's photo: it's no longer the post's original. */
+export async function forgetAdminPhoto(db: Db, postId: number): Promise<void> {
+  await db.query(`UPDATE posts SET admin_file_id = NULL WHERE id = $1`, [postId]);
+}
+
+export async function adminPhotoFileId(db: Db, postId: number): Promise<string | undefined> {
+  const rows = await db.query<{ admin_file_id: string | null }>(`SELECT admin_file_id FROM posts WHERE id = $1`, [postId]);
+  return rows[0]?.admin_file_id ?? undefined;
+}
+
 /** The post's own photo in Telegram; the one without a price when the price in the picture is no longer the post's, or with `plain`. */
 export async function postImageFileId(db: Db, postId: number, plain = false): Promise<string | undefined> {
   const rows = await db.query<{ image_file_id: string | null }>(
@@ -621,6 +645,45 @@ export async function similarDeals(
   return out;
 }
 
+/**
+ * Published deals of one category (/categoria/:slug) from the last `days`, live
+ * ones first, newest first. SQL only narrows by whole words; `categoryOf` decides,
+ * so a deal is on the same shelf here as in its page's breadcrumb. Only the live
+ * ones get a "web" link for `source` (the others link to their own page).
+ */
+export async function categoryDeals(
+  db: Db,
+  category: Category,
+  /** `maxLive`: live cards at most; each may create a "web" link (Neon subrequests are capped per Worker request). */
+  opts: { days: number; limit: number; source: string; maxLive: number },
+): Promise<{ live: DealDetail[]; past: Omit<DealDetail, "code">[] }> {
+  const patterns = [...new Set(category.words.map((w) => normalizeWords(w)).filter(Boolean))].map((w) => `% ${w} %`);
+  const rows = await db.query<Omit<DealDetail, "code"> & { code: string | null }>(
+    `SELECT ${DEAL_COLUMNS}, l.code
+     FROM posts p JOIN products pr ON pr.id = p.product_id
+     LEFT JOIN links l ON l.post_id = p.id AND l.channel = 'web' AND l.target = $3
+     WHERE p.status IN ('published', 'partial') AND p.kind = 'deal' AND p.published_at > now() - make_interval(days => $1::int)
+       AND ' ' || regexp_replace(translate(lower(pr.title), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc'), '[^a-z0-9]+', ' ', 'g') || ' ' LIKE ANY($4::text[])
+     ORDER BY ${LIVE_SQL} DESC, p.published_at DESC LIMIT $2`,
+    [opts.days, opts.limit * 3, opts.source, patterns],
+  );
+  const mine = rows.filter((r) => categoryOf(r.title)?.slug === category.slug);
+  const live: DealDetail[] = [];
+  const past: Omit<DealDetail, "code">[] = [];
+  const seen = new Set<number>();
+  for (const r of mine) {
+    if (live.length + past.length >= opts.limit) break;
+    if (r.live && live.length < opts.maxLive) {
+      live.push({ ...r, code: r.code ?? (await getOrCreateLink(db, r.id, "web", opts.source)) });
+    } else if (!seen.has(r.product_id)) {
+      // One line per product in the history list: its newest page.
+      past.push(r);
+    }
+    seen.add(r.product_id);
+  }
+  return { live, past };
+}
+
 /** Lowest price of each day (Brasília) we saw a product at, oldest first. */
 export async function priceHistory(db: Db, productId: number, days = 90): Promise<{ day: string; price_cents: number }[]> {
   return db.query<{ day: string; price_cents: number }>(
@@ -712,6 +775,147 @@ export async function transitionRoundup(db: Db, id: number, from: string, to: st
   return rows.length > 0;
 }
 
+/**
+ * Deals published in the last `days`, with the clicks their links on `channels`
+ * got (bots out): the poll options come from these (categoryOf on the title).
+ */
+export async function dealClicks(db: Db, channels: string[], days: number): Promise<{ title: string; clicks: number }[]> {
+  return db.query<{ title: string; clicks: number }>(
+    `SELECT pr.title, count(c.id)::int AS clicks
+     FROM posts p JOIN products pr ON pr.id = p.product_id
+     LEFT JOIN links l ON l.post_id = p.id AND l.channel = ANY($2::text[])
+     LEFT JOIN clicks c ON c.code = l.code AND NOT c.is_bot AND c.clicked_at > now() - make_interval(days => $1::int)
+     WHERE p.kind = 'deal' AND p.status IN ('published', 'partial') AND p.published_at > now() - make_interval(days => $1::int)
+     GROUP BY p.id, pr.title`,
+    [days, channels],
+  );
+}
+
+export interface PollOption {
+  slug: string;
+  label: string;
+}
+
+export interface PollRow {
+  id: number;
+  audience: PollAudience;
+  question: string;
+  options: PollOption[];
+  hours: number;
+  status: string;
+  preview_chat_id: string | null;
+  preview_message_id: string | null;
+  votes: number[] | null;
+  winner: string | null;
+  close_attempts: number;
+}
+
+const POLL_COLUMNS = `id, audience, question, options, hours, status, preview_chat_id, preview_message_id::text AS preview_message_id, votes, winner, close_attempts`;
+
+/** A new poll waiting for the admin; older ones of the same audience still waiting expire. */
+export async function createPoll(db: Db, p: { audience: PollAudience; question: string; options: PollOption[]; hours: number }): Promise<number> {
+  await db.query(`UPDATE polls SET status = 'expired' WHERE audience = $1 AND status = 'pending'`, [p.audience]);
+  const rows = await db.query<{ id: number }>(
+    `INSERT INTO polls (audience, question, options, hours) VALUES ($1, $2, $3::jsonb, $4) RETURNING id`,
+    [p.audience, p.question, JSON.stringify(p.options), p.hours],
+  );
+  return (rows[0] as { id: number }).id;
+}
+
+export async function getPoll(db: Db, id: number): Promise<PollRow | undefined> {
+  return (await db.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls WHERE id = $1`, [id]))[0];
+}
+
+/** Did a poll for `audience` reach the admin in the last `hours`? (A row whose preview never went out doesn't count.) */
+export async function pollProposedSince(db: Db, audience: PollAudience, hours: number): Promise<boolean> {
+  const rows = await db.query(
+    `SELECT 1 FROM polls WHERE audience = $1 AND preview_message_id IS NOT NULL AND created_at > now() - make_interval(hours => $2::int) LIMIT 1`,
+    [audience, hours],
+  );
+  return rows.length > 0;
+}
+
+export async function setPollPreview(db: Db, id: number, chatId: string, messageId: number): Promise<void> {
+  await db.query(`UPDATE polls SET preview_chat_id = $2, preview_message_id = $3 WHERE id = $1`, [id, chatId, messageId]);
+}
+
+/**
+ * Same idea as transition() for posts: only one caller moves a poll out of `from`.
+ * A preview older than 3 days can't be sent any more (the options are a week's clicks).
+ */
+export async function transitionPoll(db: Db, id: number, from: string, to: string): Promise<boolean> {
+  const rows = await db.query(
+    `UPDATE polls SET status = $3, status_at = now(),
+            sent_at = CASE WHEN $3 = 'open' THEN now() ELSE sent_at END,
+            closes_at = CASE WHEN $3 = 'open' THEN now() + make_interval(hours => hours) ELSE closes_at END,
+            closed_at = CASE WHEN $3 = 'closed' THEN now() ELSE closed_at END
+     WHERE id = $1 AND status = $2 AND NOT ($2 = 'pending' AND $3 = 'sending' AND created_at < now() - interval '3 days') RETURNING id`,
+    [id, from, to],
+  );
+  return rows.length > 0;
+}
+
+/** A count failed: back to open for the next hourly tick, one attempt more. */
+export async function retryPollClose(db: Db, id: number): Promise<boolean> {
+  const rows = await db.query(
+    `UPDATE polls SET status = 'open', status_at = now(), close_attempts = close_attempts + 1 WHERE id = $1 AND status = 'closing' RETURNING id`,
+    [id],
+  );
+  return rows.length > 0;
+}
+
+/** Polls left in sending/closing for over `minutes`: the Worker stopped halfway. */
+export async function stuckPolls(db: Db, minutes: number): Promise<{ id: number; status: string }[]> {
+  return db.query(
+    `SELECT id, status FROM polls WHERE status IN ('sending', 'closing') AND status_at < now() - make_interval(mins => $1::int) ORDER BY id`,
+    [minutes],
+  );
+}
+
+export async function recordPollMessage(db: Db, pollId: number, channel: string, target: string, externalId: string | undefined): Promise<void> {
+  await db.query(
+    `INSERT INTO poll_messages (poll_id, channel, target, external_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    [pollId, channel, target, externalId ?? null],
+  );
+}
+
+export async function pollMessages(db: Db, pollId: number): Promise<{ channel: string; target: string; external_id: string | null }[]> {
+  return db.query(`SELECT channel, target, external_id FROM poll_messages WHERE poll_id = $1 ORDER BY sent_at`, [pollId]);
+}
+
+export async function setPollMessageVotes(db: Db, pollId: number, channel: string, target: string, votes: number[]): Promise<void> {
+  await db.query(`UPDATE poll_messages SET votes = $4::jsonb WHERE poll_id = $1 AND channel = $2 AND target = $3`, [pollId, channel, target, JSON.stringify(votes)]);
+}
+
+export async function setPollResult(db: Db, id: number, votes: number[], winner: string | undefined): Promise<void> {
+  await db.query(`UPDATE polls SET votes = $2::jsonb, winner = $3 WHERE id = $1`, [id, JSON.stringify(votes), winner ?? null]);
+}
+
+/** Open polls whose time is up, oldest first. */
+export async function duePolls(db: Db): Promise<number[]> {
+  const rows = await db.query<{ id: number }>(`SELECT id FROM polls WHERE status = 'open' AND closes_at <= now() ORDER BY closes_at`);
+  return rows.map((r) => r.id);
+}
+
+/** ✅ on the result: the winner counts for `days` (closed -> applied, once; a result over a week old is stale). */
+export async function applyPoll(db: Db, id: number, days: number): Promise<boolean> {
+  const rows = await db.query(
+    `UPDATE polls SET status = 'applied', status_at = now(), applied_until = now() + make_interval(days => $2::int)
+     WHERE id = $1 AND status = 'closed' AND winner IS NOT NULL AND closed_at > now() - interval '7 days' RETURNING id`,
+    [id, days],
+  );
+  return rows.length > 0;
+}
+
+/** The winning category the admin applied for `audience`, while it lasts (the newest one). */
+export async function activePollWinner(db: Db, audience: PollAudience): Promise<string | undefined> {
+  const rows = await db.query<{ winner: string }>(
+    `SELECT winner FROM polls WHERE audience = $1 AND status = 'applied' AND applied_until > now() ORDER BY applied_until DESC LIMIT 1`,
+    [audience],
+  );
+  return rows[0]?.winner;
+}
+
 /** Pending previews from the last 12h whose text is still the stock template. */
 export async function pendingTemplatePosts(db: Db, limit: number): Promise<PostRow[]> {
   return db.query<PostRow>(
@@ -794,7 +998,8 @@ export async function xUsage(db: Db): Promise<XUsage> {
   };
 }
 
-export async function recordXUsage(db: Db, postId: number, kind: "post" | "reply", costUsd: number): Promise<void> {
+/** `post` / `reply` belong to a deal; `poll` / `read` (the weekly poll and its result) have no post. */
+export async function recordXUsage(db: Db, postId: number | null, kind: "post" | "reply" | "poll" | "read", costUsd: number): Promise<void> {
   await db.query(`INSERT INTO x_usage (post_id, kind, cost_usd) VALUES ($1, $2, $3)`, [postId, kind, costUsd]);
 }
 
