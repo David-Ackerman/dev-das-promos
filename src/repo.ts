@@ -2,9 +2,10 @@ import type { AiCall } from "./ai/client.ts";
 import type { PollAudience } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { SiteDeal } from "./site.ts";
-import { type Category, categoryOf } from "./categories.ts";
+import { type Category, CATEGORY_PHRASES, categoryOf } from "./categories.ts";
+import type { ImageReport } from "./images.ts";
 import type { Candidate, Channel, Coupon, Marketplace, PostRow } from "./types.ts";
-import { normalizeWords, randomCode } from "./util.ts";
+import { BOT_UA, normalizeWords, randomCode, safeError } from "./util.ts";
 
 const POST_SELECT = `
   SELECT p.id, p.product_id, p.ref, p.status, p.price_cents, p.original_price_cents,
@@ -524,7 +525,7 @@ export async function sentMessages(db: Db, postId: number, channel: Channel): Pr
 
 /**
  * Live deals for the public page, each with its "web" link for the visit's
- * source (created on first view), so /stats shows "web x", "web ig"…
+ * source (created on first view), so the dashboard shows "web x", "web ig"…
  */
 export async function siteDeals(db: Db, days: number, limit: number, source = ""): Promise<SiteDeal[]> {
   const rows = await db.query<Omit<SiteDeal, "code"> & { code: string | null }>(
@@ -775,22 +776,6 @@ export async function transitionRoundup(db: Db, id: number, from: string, to: st
   return rows.length > 0;
 }
 
-/**
- * Deals published in the last `days`, with the clicks their links on `channels`
- * got (bots out): the poll options come from these (categoryOf on the title).
- */
-export async function dealClicks(db: Db, channels: string[], days: number): Promise<{ title: string; clicks: number }[]> {
-  return db.query<{ title: string; clicks: number }>(
-    `SELECT pr.title, count(c.id)::int AS clicks
-     FROM posts p JOIN products pr ON pr.id = p.product_id
-     LEFT JOIN links l ON l.post_id = p.id AND l.channel = ANY($2::text[])
-     LEFT JOIN clicks c ON c.code = l.code AND NOT c.is_bot AND c.clicked_at > now() - make_interval(days => $1::int)
-     WHERE p.kind = 'deal' AND p.status IN ('published', 'partial') AND p.published_at > now() - make_interval(days => $1::int)
-     GROUP BY p.id, pr.title`,
-    [days, channels],
-  );
-}
-
 export interface PollOption {
   slug: string;
   label: string;
@@ -816,7 +801,7 @@ const POLL_COLUMNS = `id, audience, question, options, hours, status, preview_ch
 export async function createPoll(db: Db, p: { audience: PollAudience; question: string; options: PollOption[]; hours: number }): Promise<number> {
   await db.query(`UPDATE polls SET status = 'expired' WHERE audience = $1 AND status = 'pending'`, [p.audience]);
   const rows = await db.query<{ id: number }>(
-    `INSERT INTO polls (audience, question, options, hours) VALUES ($1, $2, $3::jsonb, $4) RETURNING id`,
+    `INSERT INTO polls (audience, question, options, hours) VALUES ($1, $2, $3::text::jsonb, $4) RETURNING id`,
     [p.audience, p.question, JSON.stringify(p.options), p.hours],
   );
   return (rows[0] as { id: number }).id;
@@ -884,11 +869,11 @@ export async function pollMessages(db: Db, pollId: number): Promise<{ channel: s
 }
 
 export async function setPollMessageVotes(db: Db, pollId: number, channel: string, target: string, votes: number[]): Promise<void> {
-  await db.query(`UPDATE poll_messages SET votes = $4::jsonb WHERE poll_id = $1 AND channel = $2 AND target = $3`, [pollId, channel, target, JSON.stringify(votes)]);
+  await db.query(`UPDATE poll_messages SET votes = $4::text::jsonb WHERE poll_id = $1 AND channel = $2 AND target = $3`, [pollId, channel, target, JSON.stringify(votes)]);
 }
 
 export async function setPollResult(db: Db, id: number, votes: number[], winner: string | undefined): Promise<void> {
-  await db.query(`UPDATE polls SET votes = $2::jsonb, winner = $3 WHERE id = $1`, [id, JSON.stringify(votes), winner ?? null]);
+  await db.query(`UPDATE polls SET votes = $2::text::jsonb, winner = $3 WHERE id = $1`, [id, JSON.stringify(votes), winner ?? null]);
 }
 
 /** Open polls whose time is up, oldest first. */
@@ -1020,17 +1005,17 @@ export interface AiUsage {
   p90_ms: number;
 }
 
-/** Every try of every model, per task: how often it delivered, and how fast. */
-export async function aiUsage(db: Db, days: number): Promise<AiUsage[]> {
+/** Every try of every model, per task, in the window: how often it delivered, and how fast. */
+export async function aiUsage(db: Db, r: DashboardRange): Promise<AiUsage[]> {
   return db.query<AiUsage>(
     `SELECT c.task, a.model, count(*)::int AS calls,
             count(*) FILTER (WHERE a.outcome = 'ok')::int AS ok,
             round(percentile_cont(0.5) WITHIN GROUP (ORDER BY a.ms))::int AS p50_ms,
             round(percentile_cont(0.9) WITHIN GROUP (ORDER BY a.ms))::int AS p90_ms
      FROM ai_calls c CROSS JOIN LATERAL jsonb_to_recordset(c.attempts) AS a(model text, ms int, outcome text)
-     WHERE c.at > now() - make_interval(days => $1::int)
-     GROUP BY c.task, a.model ORDER BY c.task, calls DESC LIMIT 20`,
-    [days],
+     WHERE ${inWindow("c.at")}
+     GROUP BY c.task, a.model ORDER BY c.task, calls DESC LIMIT 30`,
+    windowParams(r),
   );
 }
 
@@ -1144,116 +1129,872 @@ export async function deliveredTargets(db: Db, postId: number): Promise<Set<stri
   return new Set(rows.map((r) => `${r.channel}:${r.target}`));
 }
 
-export interface Stats {
-  days: number;
-  posts: { published: number; declined: number; pending: number };
-  byChannel: { channel: string; clicks: number; unique: number }[];
-  byTarget: { channel: string; target: string; clicks: number; unique: number }[];
-  byMarketplace: { marketplace: string; clicks: number; posts: number }[];
-  topPosts: { id: number; title: string; marketplace: string; discount_pct: number; clicks: number }[];
-  /** Hours (Brasília) with the most human clicks: a guide for POSTING_HOURS. */
-  bestHours: { hour: number; clicks: number }[];
-  /** This calendar month's paid X calls (X_MODE=thread). */
-  x: XUsage;
-  /** Public page visits per source in the period ('' = direct). */
-  siteViews: { source: string; views: number }[];
-  /**
-   * Group joins per invite link name in the period. `stayed7` / `old7`: of the
-   * joins at least 7 days old, how many were still in the group 7 days later.
-   */
-  joins: { link_name: string; joins: number; leaves: number; stayed7: number; old7: number }[];
-  /** AI models per task in the period. */
-  ai: AiUsage[];
-  /** Clicks of the posts each prompt version wrote, newest version first. */
-  byPrompt: { version: string; posts: number; clicks: number }[];
+/** One more login attempt from this address; returns how many it made in the current window. Atomic. */
+export async function countLoginAttempt(db: Db, addressHash: string, windowMinutes: number): Promise<number> {
+  const expired = `admin_login_attempts.window_start < now() - make_interval(mins => $2::int)`;
+  const rows = await db.query<{ attempts: number }>(
+    `INSERT INTO admin_login_attempts (address_hash, attempts) VALUES ($1, 1)
+     ON CONFLICT (address_hash) DO UPDATE
+       SET attempts = CASE WHEN ${expired} THEN 1 ELSE LEAST(admin_login_attempts.attempts + 1, 1000) END,
+           window_start = CASE WHEN ${expired} THEN now() ELSE admin_login_attempts.window_start END
+     RETURNING attempts`,
+    [addressHash, windowMinutes],
+  );
+  return rows[0]!.attempts;
 }
 
-export async function getStats(db: Db, days: number): Promise<Stats> {
-  const since = `now() - make_interval(days => $1::int)`;
-  const [posts] = await db.query<Stats["posts"]>(
-    `SELECT count(*) FILTER (WHERE status IN ('published','partial'))::int AS published,
-            count(*) FILTER (WHERE status = 'declined')::int AS declined,
-            count(*) FILTER (WHERE status = 'pending')::int AS pending
-     FROM posts WHERE created_at > ${since}`,
-    [days],
+export async function resetLoginAttempts(db: Db, addressHash: string): Promise<void> {
+  await db.query(`UPDATE admin_login_attempts SET attempts = 0 WHERE address_hash = $1`, [addressHash]);
+}
+
+// ---------- /admin dashboard (src/admin/): read-only, every window is [start, end) ----------
+
+/** The time window of a dashboard query, and how its rows are bucketed. */
+export interface DashboardRange {
+  start: Date;
+  end: Date;
+  prevStart: Date;
+  prevEnd: Date;
+  unit: "hour" | "day";
+}
+
+/**
+ * A person's click, with BOT_UA in parameter `$n`: saved as one, or saved as a robot and not one by
+ * BOT_UA (the filter older clicks went through took X's and Telegram's in-app browsers for robots).
+ * A user-agent cut at 300 characters stays as saved: the robot's word may be in the part we lost.
+ */
+const personClick = (n: number) =>
+  `(NOT c.is_bot OR (c.user_agent <> '' AND length(c.user_agent) < 300 AND c.user_agent !~* $${n}))`;
+
+/** "web" links handed out to AI assistants are a channel of their own on the dashboard. */
+const DASHBOARD_CHANNEL = `CASE WHEN l.channel = 'web' AND l.target = 'ai' THEN 'ai' ELSE l.channel END`;
+
+// $1 and $2 are always the window, $3 the bucket's format where there is one.
+const inWindow = (column: string) => `${column} >= $1::timestamptz AND ${column} < $2::timestamptz`;
+const bucketOf = (column: string) => `to_char(${column} AT TIME ZONE 'America/Sao_Paulo', $3::text)`;
+const windowParams = (r: DashboardRange) => [r.start.toISOString(), r.end.toISOString()];
+const bucketParams = (r: DashboardRange) => [...windowParams(r), r.unit === "hour" ? "YYYY-MM-DD HH24" : "YYYY-MM-DD"];
+
+export interface SeriesPoint {
+  bucket: string;
+  series: string;
+  value: number;
+}
+
+export interface DashboardTotals {
+  clicks: number;
+  clicks_prev: number;
+  people: number;
+  people_prev: number;
+  posts: number;
+  posts_prev: number;
+  joins: number;
+  joins_prev: number;
+  leaves: number;
+  x_usd: number;
+  x_usd_prev: number;
+  images_usd: number;
+  images_usd_prev: number;
+  /** This calendar month, whatever the period: what the budgets are measured against. */
+  x_month_usd: number;
+  images_month_usd: number;
+}
+
+export async function dashboardTotals(db: Db, r: DashboardRange): Promise<DashboardTotals> {
+  const before = (column: string) => `${column} >= $3::timestamptz AND ${column} < $4::timestamptz`;
+  const either = (column: string) => `((${inWindow(column)}) OR (${before(column)}))`;
+  const rows = await db.query<DashboardTotals>(
+    `SELECT * FROM
+      (SELECT count(*) FILTER (WHERE ${inWindow("c.clicked_at")})::int AS clicks,
+              count(*) FILTER (WHERE ${before("c.clicked_at")})::int AS clicks_prev,
+              count(DISTINCT c.ip_hash) FILTER (WHERE ${inWindow("c.clicked_at")})::int AS people,
+              count(DISTINCT c.ip_hash) FILTER (WHERE ${before("c.clicked_at")})::int AS people_prev
+       FROM clicks c WHERE ${either("c.clicked_at")} AND ${personClick(5)}) click_totals,
+      (SELECT count(*) FILTER (WHERE ${inWindow("published_at")})::int AS posts,
+              count(*) FILTER (WHERE ${before("published_at")})::int AS posts_prev
+       FROM posts WHERE status IN ('published', 'partial') AND ${either("published_at")}) post_totals,
+      (SELECT count(*) FILTER (WHERE ${inWindow("joined_at")})::int AS joins,
+              count(*) FILTER (WHERE ${before("joined_at")})::int AS joins_prev,
+              count(*) FILTER (WHERE ${inWindow("left_at")})::int AS leaves
+       FROM member_joins) member_totals,
+      (SELECT coalesce(sum(cost_usd) FILTER (WHERE ${inWindow("created_at")}), 0)::float8 AS x_usd,
+              coalesce(sum(cost_usd) FILTER (WHERE ${before("created_at")}), 0)::float8 AS x_usd_prev,
+              coalesce(sum(cost_usd) FILTER (WHERE ${BRT_MONTH}), 0)::float8 AS x_month_usd
+       FROM x_usage) x_totals,
+      (SELECT coalesce(sum(cost_usd) FILTER (WHERE ${inWindow("created_at")}), 0)::float8 AS images_usd,
+              coalesce(sum(cost_usd) FILTER (WHERE ${before("created_at")}), 0)::float8 AS images_usd_prev,
+              coalesce(sum(cost_usd) FILTER (WHERE ${BRT_MONTH}), 0)::float8 AS images_month_usd
+       FROM image_usage) image_totals`,
+    [...windowParams(r), r.prevStart.toISOString(), r.prevEnd.toISOString(), BOT_UA.source],
   );
-  const byChannel = await db.query<Stats["byChannel"][number]>(
-    `SELECT l.channel, count(*)::int AS clicks, count(DISTINCT c.ip_hash)::int AS unique
+  return rows[0]!;
+}
+
+export async function clickSeries(db: Db, r: DashboardRange): Promise<SeriesPoint[]> {
+  return db.query<SeriesPoint>(
+    `SELECT ${bucketOf("c.clicked_at")} AS bucket, ${DASHBOARD_CHANNEL} AS series, count(*)::int AS value
      FROM clicks c JOIN links l ON l.code = c.code
-     WHERE NOT c.is_bot AND c.clicked_at > ${since}
-     GROUP BY l.channel ORDER BY clicks DESC`,
-    [days],
+     WHERE ${inWindow("c.clicked_at")} AND ${personClick(4)}
+     GROUP BY 1, 2`,
+    [...bucketParams(r), BOT_UA.source],
   );
-  const byTarget = await db.query<Stats["byTarget"][number]>(
-    `SELECT l.channel, l.target, count(*)::int AS clicks, count(DISTINCT c.ip_hash)::int AS unique
+}
+
+/** Series "deal" / "coupon". */
+export async function postSeries(db: Db, r: DashboardRange): Promise<SeriesPoint[]> {
+  return db.query<SeriesPoint>(
+    `SELECT ${bucketOf("published_at")} AS bucket, kind AS series, count(*)::int AS value
+     FROM posts WHERE status IN ('published', 'partial') AND ${inWindow("published_at")}
+     GROUP BY 1, 2`,
+    bucketParams(r),
+  );
+}
+
+/** Series "joined" / "left". */
+export async function memberSeries(db: Db, r: DashboardRange): Promise<SeriesPoint[]> {
+  return db.query<SeriesPoint>(
+    `SELECT ${bucketOf("moved_at")} AS bucket, series, count(*)::int AS value
+     FROM (SELECT joined_at AS moved_at, 'joined' AS series FROM member_joins WHERE ${inWindow("joined_at")}
+           UNION ALL
+           SELECT left_at, 'left' FROM member_joins WHERE ${inWindow("left_at")}) moves
+     GROUP BY 1, 2`,
+    bucketParams(r),
+  );
+}
+
+/** Series "x" / "images", in US dollars. */
+export async function costSeries(db: Db, r: DashboardRange): Promise<SeriesPoint[]> {
+  return db.query<SeriesPoint>(
+    `SELECT ${bucketOf("created_at")} AS bucket, series, sum(cost_usd)::float8 AS value
+     FROM (SELECT created_at, cost_usd, 'x' AS series FROM x_usage WHERE ${inWindow("created_at")}
+           UNION ALL
+           SELECT created_at, cost_usd, 'images' FROM image_usage WHERE ${inWindow("created_at")}) spend
+     GROUP BY 1, 2`,
+    bucketParams(r),
+  );
+}
+
+export interface CostLine {
+  area: "x" | "images";
+  /** The X call's kind, or the image model. */
+  item: string;
+  calls: number;
+  usd: number;
+}
+
+export async function costLines(db: Db, r: DashboardRange): Promise<CostLine[]> {
+  return db.query<CostLine>(
+    `SELECT 'x' AS area, kind AS item, count(*)::int AS calls, sum(cost_usd)::float8 AS usd
+     FROM x_usage WHERE ${inWindow("created_at")} GROUP BY kind
+     UNION ALL
+     SELECT 'images', model, count(*)::int, sum(cost_usd)::float8
+     FROM image_usage WHERE ${inWindow("created_at")} GROUP BY model
+     ORDER BY usd DESC, calls DESC`,
+    windowParams(r),
+  );
+}
+
+export interface DealRow {
+  id: number;
+  title: string;
+  marketplace: Marketplace;
+  price_cents: number;
+  original_price_cents: number | null;
+  discount_pct: number;
+  ended: boolean;
+  /** Brasília, "DD/MM/YY HH:MI". */
+  published: string | null;
+}
+
+const DEAL_ROW = `p.id, pr.title, pr.marketplace, p.price_cents, p.original_price_cents, p.discount_pct,
+            (p.deal_ended_at IS NOT NULL) AS ended,
+            to_char(p.published_at AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YY HH24:MI') AS published`;
+
+/** Every deal clicked in the window (whenever it was posted), most clicked first. */
+export async function clickedDeals(db: Db, r: DashboardRange): Promise<(DealRow & { clicks: number; people: number })[]> {
+  return db.query<DealRow & { clicks: number; people: number }>(
+    `SELECT ${DEAL_ROW}, totals.clicks, totals.people
+     FROM (SELECT l.post_id, count(*)::int AS clicks, count(DISTINCT c.ip_hash)::int AS people
+           FROM clicks c JOIN links l ON l.code = c.code
+           WHERE ${inWindow("c.clicked_at")} AND ${personClick(3)}
+           GROUP BY l.post_id) totals
+     JOIN posts p ON p.id = totals.post_id JOIN products pr ON pr.id = p.product_id
+     WHERE p.kind = 'deal'
+     ORDER BY totals.clicks DESC, totals.people DESC, p.id DESC`,
+    [...windowParams(r), BOT_UA.source],
+  );
+}
+
+export interface UnclickedDeal extends DealRow {
+  /** Posted less than 24 hours ago: too soon to call it a failure. */
+  too_new: boolean;
+  /** How many there are in its group (too new or not), since the list is cut. */
+  total: number;
+  /** Channels it went to, comma separated. */
+  channels: string;
+}
+
+/**
+ * Deals posted in the window that no person ever clicked, newest first, at most `limit` per group
+ * (too new or not), and how many posted deals are old enough to judge.
+ */
+export async function unclickedDeals(db: Db, r: DashboardRange, limit: number): Promise<{ judged: number; deals: UnclickedDeal[] }> {
+  const posted = `p.kind = 'deal' AND p.status IN ('published', 'partial') AND ${inWindow("p.published_at")}`;
+  const [summary, deals] = await Promise.all([
+    db.query<{ judged: number }>(
+      `SELECT count(*)::int AS judged FROM posts p WHERE ${posted} AND p.published_at <= now() - interval '24 hours'`,
+      windowParams(r),
+    ),
+    db.query<UnclickedDeal>(
+      `WITH unclicked AS (
+         SELECT p.id, p.published_at, p.published_at > now() - interval '24 hours' AS too_new
+         FROM posts p
+         WHERE ${posted}
+           AND NOT EXISTS (SELECT 1 FROM links l JOIN clicks c ON c.code = l.code WHERE l.post_id = p.id AND ${personClick(3)})
+       ), ranked AS (
+         SELECT id, too_new, count(*) OVER (PARTITION BY too_new)::int AS total,
+                row_number() OVER (PARTITION BY too_new ORDER BY published_at DESC, id DESC) AS n
+         FROM unclicked
+       )
+       SELECT ${DEAL_ROW}, u.too_new, u.total,
+              coalesce((SELECT string_agg(DISTINCT pb.channel, ',') FROM publications pb
+                        WHERE pb.post_id = p.id AND pb.status IN ('sent', 'manual')), '') AS channels
+       FROM ranked u JOIN posts p ON p.id = u.id JOIN products pr ON pr.id = p.product_id
+       WHERE u.n <= $4
+       ORDER BY p.published_at DESC, p.id DESC`,
+      [...windowParams(r), BOT_UA.source, limit],
+    ),
+  ]);
+  return { judged: summary[0]?.judged ?? 0, deals };
+}
+
+/** Clicks and people per channel; `target` is null on the channel's own total (people don't add up). */
+export async function channelClicks(db: Db, r: DashboardRange): Promise<{ channel: string; target: string | null; clicks: number; people: number }[]> {
+  return db.query<{ channel: string; target: string | null; clicks: number; people: number }>(
+    `SELECT channel, target, count(*)::int AS clicks, count(DISTINCT ip_hash)::int AS people
+     FROM (SELECT ${DASHBOARD_CHANNEL} AS channel, l.target, c.ip_hash
+           FROM clicks c JOIN links l ON l.code = c.code
+           WHERE ${inWindow("c.clicked_at")} AND ${personClick(3)}) person_clicks
+     GROUP BY GROUPING SETS ((channel), (channel, target))
+     ORDER BY clicks DESC`,
+    [...windowParams(r), BOT_UA.source],
+  );
+}
+
+/** Posts delivered per channel (sent, or handed to the admin as a share button); `target` null = the channel's total. */
+export async function channelPosts(db: Db, r: DashboardRange): Promise<{ channel: string; target: string | null; posts: number }[]> {
+  return db.query<{ channel: string; target: string | null; posts: number }>(
+    `SELECT channel, target, count(DISTINCT post_id)::int AS posts
+     FROM publications
+     WHERE status IN ('sent', 'manual') AND ${inWindow("created_at")}
+     GROUP BY GROUPING SETS ((channel), (channel, target))`,
+    windowParams(r),
+  );
+}
+
+/** The site's clicks per ?src= and bucket ('' = direct). */
+export async function sourceSeries(db: Db, r: DashboardRange): Promise<SeriesPoint[]> {
+  return db.query<SeriesPoint>(
+    `SELECT ${bucketOf("c.clicked_at")} AS bucket, l.target AS series, count(*)::int AS value
      FROM clicks c JOIN links l ON l.code = c.code
-     WHERE NOT c.is_bot AND l.target <> '' AND c.clicked_at > ${since}
-     GROUP BY l.channel, l.target ORDER BY clicks DESC LIMIT 10`,
-    [days],
+     WHERE l.channel = 'web' AND ${inWindow("c.clicked_at")} AND ${personClick(4)}
+     GROUP BY 1, 2`,
+    [...bucketParams(r), BOT_UA.source],
   );
-  const byMarketplace = await db.query<Stats["byMarketplace"][number]>(
-    `SELECT pr.marketplace, count(c.id)::int AS clicks, count(DISTINCT p.id)::int AS posts
-     FROM posts p JOIN products pr ON pr.id = p.product_id
-     LEFT JOIN links l ON l.post_id = p.id
-     LEFT JOIN clicks c ON c.code = l.code AND NOT c.is_bot
-     WHERE p.status IN ('published','partial') AND p.published_at > ${since}
-     GROUP BY pr.marketplace ORDER BY clicks DESC`,
-    [days],
+}
+
+/** site_views is per day, so this takes the window's first and last day. */
+export async function sourceViews(db: Db, from: string, to: string): Promise<{ source: string; views: number }[]> {
+  return db.query<{ source: string; views: number }>(
+    `SELECT source, sum(views)::int AS views FROM site_views WHERE day BETWEEN $1::date AND $2::date GROUP BY source`,
+    [from, to],
   );
-  const byPrompt = await db.query<Stats["byPrompt"][number]>(
-    `SELECT p.prompt_version AS version, count(DISTINCT p.id)::int AS posts, count(c.id)::int AS clicks
-     FROM posts p
-     LEFT JOIN links l ON l.post_id = p.id
-     LEFT JOIN clicks c ON c.code = l.code AND NOT c.is_bot
-     WHERE p.status IN ('published','partial') AND p.prompt_version IS NOT NULL AND p.published_at > ${since}
-     GROUP BY p.prompt_version ORDER BY max(p.id) DESC LIMIT 8`,
-    [days],
-  );
-  const topPosts = await db.query<Stats["topPosts"][number]>(
-    `SELECT p.id, pr.title, pr.marketplace, p.discount_pct, count(c.id)::int AS clicks
-     FROM posts p JOIN products pr ON pr.id = p.product_id
-     JOIN links l ON l.post_id = p.id
-     JOIN clicks c ON c.code = l.code AND NOT c.is_bot
-     WHERE c.clicked_at > ${since}
-     GROUP BY p.id, pr.title, pr.marketplace, p.discount_pct
-     ORDER BY clicks DESC LIMIT 10`,
-    [days],
-  );
-  const bestHours = await db.query<Stats["bestHours"][number]>(
-    `SELECT extract(hour FROM c.clicked_at AT TIME ZONE 'America/Sao_Paulo')::int AS hour, count(*)::int AS clicks
-     FROM clicks c WHERE NOT c.is_bot AND c.clicked_at > ${since}
-     GROUP BY 1 ORDER BY clicks DESC, hour LIMIT 3`,
-    [days],
-  );
-  const siteViews = await db.query<Stats["siteViews"][number]>(
-    `SELECT source, sum(views)::int AS views FROM site_views
-     WHERE day > (now() AT TIME ZONE 'America/Sao_Paulo')::date - $1::int
-     GROUP BY source ORDER BY views DESC`,
-    [days],
-  );
-  const joins = await db.query<Stats["joins"][number]>(
+}
+
+export interface InviteRow {
+  link_name: string;
+  joins: number;
+  leaves: number;
+  stayed7: number;
+  old7: number;
+}
+
+/** Joins in the window per invite link and their 7-day retention. */
+export async function inviteJoins(db: Db, r: DashboardRange): Promise<InviteRow[]> {
+  return db.query<InviteRow>(
     `SELECT link_name,
             count(*)::int AS joins,
             count(*) FILTER (WHERE left_at IS NOT NULL)::int AS leaves,
             count(*) FILTER (WHERE joined_at <= now() - interval '7 days'
                                AND (left_at IS NULL OR left_at > joined_at + interval '7 days'))::int AS stayed7,
             count(*) FILTER (WHERE joined_at <= now() - interval '7 days')::int AS old7
-     FROM member_joins WHERE joined_at > ${since}
-     GROUP BY link_name ORDER BY joins DESC LIMIT 10`,
-    [days],
+     FROM member_joins WHERE ${inWindow("joined_at")}
+     GROUP BY link_name ORDER BY joins DESC, link_name`,
+    windowParams(r),
   );
-  return {
-    days,
-    bestHours,
-    siteViews,
-    joins,
-    ai: await aiUsage(db, days),
-    byPrompt,
-    x: await xUsage(db),
-    posts: posts ?? { published: 0, declined: 0, pending: 0 },
-    byChannel,
-    byTarget,
-    byMarketplace,
-    topPosts,
-  };
+}
+
+// ---------- Categories in SQL ----------
+
+/**
+ * `categoryOf` for many titles at once, inside Postgres: the Worker has 10 ms of CPU and a title costs
+ * it about 6 µs, so a busy quarter wouldn't fit. The words and the rules' order come from CATEGORIES
+ * (`CATEGORY_PHRASES`); test/insights.test.ts checks both give the same answer.
+ *
+ * Returns the CTEs `category_phrases` and `categorized (id, marketplace, slug)`, slug '' = none,
+ * for the posts whose ids `postIds` selects; parameter `$n` is CATEGORY_PHRASES as JSON.
+ */
+const categorizedPosts = (n: number, postIds: string) => `
+  category_phrases AS MATERIALIZED (
+    SELECT * FROM jsonb_to_recordset($${n}::text::jsonb) AS x(phrase text, slug text, ord int, veto boolean)
+  ),
+  titled AS MATERIALIZED (
+    SELECT p.id, pr.marketplace, ${foldedTitle("pr.title")} AS words
+    FROM posts p JOIN products pr ON pr.id = p.product_id
+    WHERE p.kind = 'deal' AND p.id IN (${postIds})
+  ),
+  categorized AS MATERIALIZED (
+    SELECT t.id, t.marketplace, coalesce((${CATEGORY_OF_WORDS}), '') AS slug
+    FROM titled t
+  )`;
+
+/** normalizeWords, plus categoryOf's "manga longa" rule, with a space at both ends. */
+function foldedTitle(column: string): string {
+  const plain = `btrim(regexp_replace(lower(regexp_replace(normalize(${column}, NFD), '[\\u0300-\\u036f]', '', 'g')), '[^a-z0-9]+', ' ', 'g'))`;
+  return `' ' || btrim(regexp_replace(regexp_replace(${plain}, '\\mmanga (longa|curta)\\M', ' ', 'g'), ' +', ' ', 'g')) || ' '`;
+}
+
+/** The earliest phrase wins, then the longer one, then CATEGORIES' order; a vetoed category steps aside. */
+const CATEGORY_OF_WORDS = `
+      SELECT w.slug FROM category_phrases w
+      WHERE NOT w.veto AND strpos(t.words, w.phrase) > 0
+        AND NOT EXISTS (SELECT 1 FROM category_phrases v WHERE v.veto AND v.slug = w.slug AND strpos(t.words, v.phrase) > 0)
+      ORDER BY strpos(t.words, w.phrase), length(w.phrase) DESC, w.ord
+      LIMIT 1`;
+
+/** The category of each title, '' = none (what the dashboard and the polls count with). */
+export async function categoriesOfTitles(db: Db, titles: string[]): Promise<string[]> {
+  const rows = await db.query<{ slug: string }>(
+    `WITH category_phrases AS MATERIALIZED (
+       SELECT * FROM jsonb_to_recordset($2::text::jsonb) AS x(phrase text, slug text, ord int, veto boolean)
+     ), t AS (
+       SELECT i, ${foldedTitle("title")} AS words
+       FROM jsonb_array_elements_text($1::text::jsonb) WITH ORDINALITY AS list(title, i)
+     )
+     SELECT coalesce((${CATEGORY_OF_WORDS}), '') AS slug FROM t ORDER BY i`,
+    [JSON.stringify(titles), CATEGORY_PHRASES],
+  );
+  return rows.map((r) => r.slug);
+}
+
+/** One category in one store. */
+export interface CategoryCount {
+  slug: string;
+  marketplace: Marketplace;
+  clicks: number;
+  posts: number;
+}
+
+/**
+ * What the poll options come from: deals published in the last `days`, per category and store, with
+ * the clicks people gave their links on `channels` in those days (robots out, like /admin counts them).
+ */
+export async function pollCategoryClicks(db: Db, channels: string[], days: number): Promise<CategoryCount[]> {
+  return db.query<CategoryCount>(
+    `WITH recent AS MATERIALIZED (
+       SELECT p.id FROM posts p
+       WHERE p.kind = 'deal' AND p.status IN ('published', 'partial') AND p.published_at > now() - make_interval(days => $1::int)
+     ), ${categorizedPosts(4, "SELECT id FROM recent")},
+     post_clicks AS MATERIALIZED (
+       SELECT l.post_id, count(*) AS n
+       FROM clicks c JOIN links l ON l.code = c.code
+       WHERE l.post_id IN (SELECT id FROM recent) AND l.channel = ANY($2::text[])
+         AND c.clicked_at > now() - make_interval(days => $1::int) AND ${personClick(3)}
+       GROUP BY l.post_id
+     )
+     SELECT k.slug, k.marketplace, coalesce(sum(pc.n), 0)::int AS clicks, count(*)::int AS posts
+     FROM categorized k LEFT JOIN post_clicks pc ON pc.post_id = k.id
+     GROUP BY k.slug, k.marketplace`,
+    [days, channels, BOT_UA.source, CATEGORY_PHRASES],
+  );
+}
+
+export interface CategoryClicks {
+  slug: string;
+  marketplace: Marketplace;
+  channel: string;
+  clicks: number;
+  clicks_prev: number;
+}
+
+/** Deal clicks per category, store and channel, in the window and in the one before. */
+export async function categoryClicks(db: Db, r: DashboardRange): Promise<CategoryClicks[]> {
+  const before = `c.clicked_at >= $3::timestamptz AND c.clicked_at < $4::timestamptz`;
+  return db.query<CategoryClicks>(
+    `WITH activity AS MATERIALIZED (
+       SELECT l.post_id, ${DASHBOARD_CHANNEL} AS channel,
+              count(*) FILTER (WHERE ${inWindow("c.clicked_at")}) AS clicks,
+              count(*) FILTER (WHERE ${before}) AS clicks_prev
+       FROM clicks c JOIN links l ON l.code = c.code
+       WHERE ((${inWindow("c.clicked_at")}) OR (${before})) AND ${personClick(5)}
+       GROUP BY 1, 2
+     ), ${categorizedPosts(6, "SELECT post_id FROM activity")}
+     SELECT k.slug, k.marketplace, a.channel, sum(a.clicks)::int AS clicks, sum(a.clicks_prev)::int AS clicks_prev
+     FROM activity a JOIN categorized k ON k.id = a.post_id
+     GROUP BY 1, 2, 3`,
+    [...windowParams(r), r.prevStart.toISOString(), r.prevEnd.toISOString(), BOT_UA.source, CATEGORY_PHRASES],
+  );
+}
+
+export interface CategoryPosts {
+  slug: string;
+  marketplace: Marketplace;
+  posts: number;
+  /** Of those, how many a person ever clicked. */
+  clicked: number;
+}
+
+/** Deals posted in the window per category and store. */
+export async function categoryPosts(db: Db, r: DashboardRange): Promise<CategoryPosts[]> {
+  return db.query<CategoryPosts>(
+    `WITH posted AS MATERIALIZED (
+       SELECT p.id,
+              EXISTS (SELECT 1 FROM links l JOIN clicks c ON c.code = l.code WHERE l.post_id = p.id AND ${personClick(3)}) AS clicked
+       FROM posts p
+       WHERE p.kind = 'deal' AND p.status IN ('published', 'partial') AND ${inWindow("p.published_at")}
+     ), ${categorizedPosts(4, "SELECT id FROM posted")}
+     SELECT k.slug, k.marketplace, count(*)::int AS posts, count(*) FILTER (WHERE d.clicked)::int AS clicked
+     FROM posted d JOIN categorized k ON k.id = d.id
+     GROUP BY 1, 2`,
+    [...windowParams(r), BOT_UA.source, CATEGORY_PHRASES],
+  );
+}
+
+/** Deal clicks per chart point (0 = the window's first `stepSeconds`): a category or a store in `key`. */
+export async function categoryTrend(
+  db: Db,
+  r: DashboardRange,
+  stepSeconds: number,
+): Promise<{ point: number; by: "category" | "store"; key: string; clicks: number }[]> {
+  return db.query<{ point: number; by: "category" | "store"; key: string; clicks: number }>(
+    `WITH activity AS MATERIALIZED (
+       SELECT l.post_id, floor(extract(epoch FROM c.clicked_at - $1::timestamptz) / $3::int)::int AS point, count(*) AS n
+       FROM clicks c JOIN links l ON l.code = c.code
+       WHERE ${inWindow("c.clicked_at")} AND ${personClick(4)}
+       GROUP BY 1, 2
+     ), ${categorizedPosts(5, "SELECT post_id FROM activity")}
+     SELECT a.point, CASE WHEN GROUPING(k.slug) = 0 THEN 'category' ELSE 'store' END AS by,
+            CASE WHEN GROUPING(k.slug) = 0 THEN k.slug ELSE k.marketplace END AS key,
+            sum(a.n)::int AS clicks
+     FROM activity a JOIN categorized k ON k.id = a.post_id
+     GROUP BY GROUPING SETS ((a.point, k.slug), (a.point, k.marketplace))`,
+    [...windowParams(r), stepSeconds, BOT_UA.source, CATEGORY_PHRASES],
+  );
+}
+
+// ---------- Polls on the dashboard ----------
+
+export interface PollReport {
+  id: number;
+  audience: PollAudience;
+  options: PollOption[];
+  status: string;
+  votes: number[] | null;
+  winner: string | null;
+  close_attempts: number;
+  /** Brasília, "DD/MM HH:MI". */
+  created: string;
+  sent: string | null;
+  closes: string | null;
+  closed: string | null;
+  applied_until: string | null;
+  /** A preview over 3 days old, which can't be sent any more. */
+  stale_preview: boolean;
+  /** A result over a week old, which can't be applied any more. */
+  stale_result: boolean;
+  places: { channel: string; target: string; votes: number[] | null }[];
+}
+
+const BRT_MINUTE = (column: string) => `to_char(${column} AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI')`;
+
+/** Polls of the window (by their last milestone), plus any still under way whenever it started. */
+export async function pollReports(db: Db, r: DashboardRange, limit: number): Promise<PollReport[]> {
+  return db.query<PollReport>(
+    `SELECT p.id, p.audience, p.options, p.status, p.votes, p.winner, p.close_attempts,
+            ${BRT_MINUTE("p.created_at")} AS created, ${BRT_MINUTE("p.sent_at")} AS sent,
+            ${BRT_MINUTE("p.closes_at")} AS closes, ${BRT_MINUTE("p.closed_at")} AS closed,
+            ${BRT_MINUTE("p.applied_until")} AS applied_until,
+            (p.status = 'pending' AND p.created_at < now() - interval '3 days') AS stale_preview,
+            coalesce(p.status = 'closed' AND p.closed_at < now() - interval '7 days', false) AS stale_result,
+            coalesce((SELECT jsonb_agg(jsonb_build_object('channel', m.channel, 'target', m.target, 'votes', m.votes) ORDER BY m.sent_at)
+                      FROM poll_messages m WHERE m.poll_id = p.id), '[]'::jsonb) AS places
+     FROM polls p
+     WHERE (${inWindow("coalesce(p.closed_at, p.sent_at, p.created_at)")})
+        OR p.status IN ('sending', 'open', 'closing')
+        OR (p.status = 'pending' AND p.created_at > now() - interval '3 days')
+     ORDER BY p.id DESC LIMIT $3`,
+    [...windowParams(r), limit],
+  );
+}
+
+/** Each audience's winner in effect now: the same one activePollWinner steers with. */
+export async function activeWinners(db: Db): Promise<{ audience: PollAudience; winner: string; until: string }[]> {
+  return db.query<{ audience: PollAudience; winner: string; until: string }>(
+    `SELECT DISTINCT ON (audience) audience, winner, ${BRT_MINUTE("applied_until")} AS until
+     FROM polls WHERE status = 'applied' AND applied_until > now()
+     ORDER BY audience, applied_until DESC`,
+  );
+}
+
+/** Polls that didn't go out or couldn't be counted in the window, plus any stuck now. */
+export async function pollProblems(db: Db, r: DashboardRange): Promise<{ id: number; audience: PollAudience; problem: "failed" | "stuck" | "uncounted"; at: string }[]> {
+  return db.query<{ id: number; audience: PollAudience; problem: "failed" | "stuck" | "uncounted"; at: string }>(
+    `SELECT id, audience, problem, ${BRT_MINUTE("happened")} AS at
+     FROM (
+       SELECT id, audience, 'failed' AS problem, status_at AS happened
+       FROM polls WHERE status = 'failed' AND ${inWindow("status_at")}
+       UNION ALL
+       SELECT id, audience, 'stuck', status_at
+       FROM polls WHERE (status IN ('sending', 'closing') AND status_at < now() - interval '70 minutes')
+                     OR (status = 'open' AND closes_at < now() - interval '4 hours')
+       UNION ALL
+       SELECT p.id, p.audience, 'uncounted', p.closed_at
+       FROM polls p
+       WHERE ${inWindow("p.closed_at")} AND p.close_attempts > 0
+         AND EXISTS (SELECT 1 FROM poll_messages m
+                     WHERE m.poll_id = p.id AND m.channel IN ('telegram', 'x') AND m.external_id IS NOT NULL AND m.votes IS NULL)
+     ) problems
+     ORDER BY happened DESC`,
+    windowParams(r),
+  );
+}
+
+// ---------- Health: search runs, photos, deliveries ----------
+
+/** Opens the run's row; a run killed halfway leaves it 'running'. */
+export async function startCollectRun(db: Db): Promise<number> {
+  const rows = await db.query<{ id: number }>(`INSERT INTO collect_runs DEFAULT VALUES RETURNING id`);
+  return rows[0]!.id;
+}
+
+export interface CollectRunEnd {
+  status: "ok" | "warnings" | "failed";
+  found: number;
+  previews: number;
+  autoApproved: number;
+  expired: number;
+  ended: number;
+  healed: number;
+  pollWinner?: string;
+  sources: { name: string; found: number; ms: number; error?: string }[];
+  skipped: Record<string, number>;
+  steps: Record<string, number>;
+  errors: string[];
+}
+
+export async function finishCollectRun(db: Db, id: number, run: CollectRunEnd): Promise<void> {
+  await db.query(
+    `UPDATE collect_runs
+     SET finished_at = now(), status = $2, found = $3, previews = $4, auto_approved = $5, expired = $6, ended = $7, healed = $8,
+         poll_winner = $9, sources = $10::text::jsonb, skipped = $11::text::jsonb, steps = $12::text::jsonb, errors = $13::text::jsonb
+     WHERE id = $1`,
+    [
+      id, run.status, run.found, run.previews, run.autoApproved, run.expired, run.ended, run.healed,
+      run.pollWinner ?? null,
+      JSON.stringify(run.sources.map((s) => (s.error ? { ...s, error: safeError(s.error) } : s))),
+      JSON.stringify(run.skipped),
+      JSON.stringify(run.steps),
+      JSON.stringify(run.errors.slice(0, 30).map(safeError)),
+    ],
+  );
+}
+
+/** One photo decision. Error texts are cleaned: backups of this table leave the database. */
+export async function recordImageRun(db: Db, run: ImageReport & { source: "collect" | "job"; postId?: number; title: string }): Promise<void> {
+  await db.query(
+    `INSERT INTO image_runs (source, post_id, title, outcome, problem, fallback, detail, check_error, attempts)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb)`,
+    [
+      run.source,
+      run.postId ?? null,
+      run.title.slice(0, 200),
+      run.outcome,
+      run.problem ?? null,
+      run.fallback ?? null,
+      run.detail ? safeError(run.detail) : null,
+      run.checkError ? safeError(run.checkError) : null,
+      JSON.stringify(run.attempts.map((a) => (a.error ? { ...a, error: safeError(a.error) } : a))),
+    ],
+  );
+}
+
+export interface CollectRunRow {
+  id: number;
+  started: string;
+  /** UTC ISO, to compare with the schedule. */
+  started_iso: string;
+  seconds: number | null;
+  /** 'interrupted' = still 'running' after the workflow's 20-minute limit. */
+  status: "running" | "interrupted" | "ok" | "warnings" | "failed";
+  found: number;
+  previews: number;
+  auto_approved: number;
+  expired: number;
+  ended: number;
+  healed: number;
+  poll_winner: string | null;
+  sources: CollectRunEnd["sources"];
+  skipped: Record<string, number>;
+  steps: Record<string, number>;
+  errors: string[];
+}
+
+const RUN_STATUS = `CASE WHEN status = 'running' AND started_at < now() - interval '25 minutes' THEN 'interrupted' ELSE status END`;
+
+/** The newest run, whatever the period. */
+export async function lastCollectRun(db: Db): Promise<CollectRunRow | undefined> {
+  const rows = await db.query<CollectRunRow>(
+    `SELECT id, ${BRT_MINUTE("started_at")} AS started,
+            to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS started_iso,
+            round(extract(epoch FROM finished_at - started_at))::int AS seconds, ${RUN_STATUS} AS status,
+            found, previews, auto_approved, expired, ended, healed, poll_winner, sources, skipped, steps, errors
+     FROM collect_runs ORDER BY started_at DESC, id DESC LIMIT 1`,
+  );
+  return rows[0];
+}
+
+export interface CollectRunBrief {
+  id: number;
+  started: string;
+  seconds: number | null;
+  status: CollectRunRow["status"];
+  found: number;
+  previews: number;
+  first_error: string | null;
+  total: number;
+  /** Failed or interrupted, in the whole window. */
+  broken: number;
+}
+
+export async function collectRunList(db: Db, r: DashboardRange, limit: number): Promise<CollectRunBrief[]> {
+  return db.query<CollectRunBrief>(
+    `SELECT id, started, seconds, status, found, previews, first_error,
+            count(*) OVER ()::int AS total,
+            count(*) FILTER (WHERE status IN ('failed', 'interrupted')) OVER ()::int AS broken
+     FROM (
+       SELECT id, started_at, ${BRT_MINUTE("started_at")} AS started,
+              round(extract(epoch FROM finished_at - started_at))::int AS seconds,
+              ${RUN_STATUS} AS status, found, previews, errors->>0 AS first_error
+       FROM collect_runs WHERE ${inWindow("started_at")}
+     ) runs
+     ORDER BY started_at DESC, id DESC LIMIT $3`,
+    [...windowParams(r), limit],
+  );
+}
+
+export interface ImageTotals {
+  runs: number;
+  /** The photo had a problem (or the admin asked): a new picture was needed. */
+  needed: number;
+  store: number;
+  ai: number;
+  branded: number;
+  kept: number;
+  skipped: number;
+  errors: number;
+  /** An AI model really ran (not just over the budget). */
+  ai_tried: number;
+  /** ...and none of them delivered. */
+  ai_failed: number;
+  check_failed: number;
+  /** Brasília day of the first row ever, or null. */
+  since: string | null;
+}
+
+export async function imageTotals(db: Db, r: DashboardRange): Promise<ImageTotals> {
+  const tried = `attempts @? '$[*] ? (@.outcome != "budget")'`;
+  const worked = `attempts @? '$[*] ? (@.outcome == "ok")'`;
+  const rows = await db.query<ImageTotals>(
+    `SELECT count(*)::int AS runs,
+            count(*) FILTER (WHERE problem IS NOT NULL)::int AS needed,
+            count(*) FILTER (WHERE outcome = 'store')::int AS store,
+            count(*) FILTER (WHERE outcome = 'ai')::int AS ai,
+            count(*) FILTER (WHERE outcome = 'branded')::int AS branded,
+            count(*) FILTER (WHERE outcome = 'kept')::int AS kept,
+            count(*) FILTER (WHERE outcome = 'skipped')::int AS skipped,
+            count(*) FILTER (WHERE outcome = 'error')::int AS errors,
+            count(*) FILTER (WHERE ${tried})::int AS ai_tried,
+            count(*) FILTER (WHERE ${tried} AND NOT (${worked}))::int AS ai_failed,
+            count(*) FILTER (WHERE check_error IS NOT NULL)::int AS check_failed,
+            (SELECT to_char(min(at) AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY') FROM image_runs) AS since
+     FROM image_runs WHERE ${inWindow("at")}`,
+    windowParams(r),
+  );
+  return rows[0]!;
+}
+
+export interface ImageModelUse {
+  model: string;
+  tries: number;
+  ok: number;
+  errors: number;
+  rejected: number;
+  over_budget: number;
+  p50_ms: number | null;
+  last_error: string | null;
+}
+
+/** Every try of every image model in the window. */
+export async function imageModelUse(db: Db, r: DashboardRange): Promise<ImageModelUse[]> {
+  return db.query<ImageModelUse>(
+    `SELECT a.model,
+            count(*) FILTER (WHERE a.outcome <> 'budget')::int AS tries,
+            count(*) FILTER (WHERE a.outcome = 'ok')::int AS ok,
+            count(*) FILTER (WHERE a.outcome = 'error')::int AS errors,
+            count(*) FILTER (WHERE a.outcome = 'rejected')::int AS rejected,
+            count(*) FILTER (WHERE a.outcome = 'budget')::int AS over_budget,
+            round(percentile_cont(0.5) WITHIN GROUP (ORDER BY a.ms) FILTER (WHERE a.outcome <> 'budget'))::int AS p50_ms,
+            (array_agg(a.error ORDER BY i.at DESC) FILTER (WHERE a.error IS NOT NULL))[1] AS last_error
+     FROM image_runs i CROSS JOIN LATERAL jsonb_to_recordset(i.attempts) AS a(model text, outcome text, ms int, error text)
+     WHERE ${inWindow("i.at")}
+     GROUP BY a.model ORDER BY tries DESC, a.model`,
+    windowParams(r),
+  );
+}
+
+export async function imageFallbackReasons(db: Db, r: DashboardRange): Promise<{ reason: string; n: number }[]> {
+  return db.query<{ reason: string; n: number }>(
+    `SELECT coalesce(fallback, 'other') AS reason, count(*)::int AS n
+     FROM image_runs WHERE outcome IN ('branded', 'kept') AND ${inWindow("at")}
+     GROUP BY 1 ORDER BY 2 DESC`,
+    windowParams(r),
+  );
+}
+
+/** Photos per outcome and bucket, the fine ones aside. */
+export async function imageSeries(db: Db, r: DashboardRange): Promise<SeriesPoint[]> {
+  return db.query<SeriesPoint>(
+    `SELECT ${bucketOf("at")} AS bucket, outcome AS series, count(*)::int AS value
+     FROM image_runs WHERE outcome <> 'store' AND ${inWindow("at")}
+     GROUP BY 1, 2`,
+    bucketParams(r),
+  );
+}
+
+export interface ImageProblem {
+  at: string;
+  post_id: number | null;
+  title: string;
+  outcome: string;
+  fallback: string | null;
+  detail: string | null;
+}
+
+export async function imageProblems(db: Db, r: DashboardRange, limit: number): Promise<ImageProblem[]> {
+  return db.query<ImageProblem>(
+    `SELECT ${BRT_MINUTE("i.at")} AS at, i.post_id, i.title, i.outcome, i.fallback, i.detail
+     FROM image_runs i WHERE i.outcome IN ('branded', 'kept', 'skipped', 'error') AND ${inWindow("i.at")}
+     ORDER BY i.at DESC, i.id DESC LIMIT $3`,
+    [...windowParams(r), limit],
+  );
+}
+
+export interface FailingPost {
+  id: number;
+  title: string;
+  marketplace: Marketplace;
+  kind: string;
+  status: string;
+  at: string;
+  /** False = the preview never reached the admin, so it was never published. */
+  previewed: boolean;
+  /** Destinations still without the post, with their last error. */
+  failures: { channel: string; target: string; error: string | null }[];
+  total: number;
+}
+
+/** Posts of the window that are still failed or partial, plus any stuck in "publishing" now. */
+export async function failingPosts(db: Db, r: DashboardRange, limit: number): Promise<FailingPost[]> {
+  return db.query<FailingPost>(
+    `WITH failing AS (
+       SELECT p.id, p.product_id, p.kind, p.status, coalesce(p.decided_at, p.created_at) AS happened,
+              p.preview_message_id IS NOT NULL AS previewed
+       FROM posts p
+       WHERE (p.status IN ('failed', 'partial') AND ${inWindow("coalesce(p.decided_at, p.created_at)")})
+          OR (p.status = 'publishing' AND p.decided_at < now() - interval '15 minutes')
+     ), newest AS (
+       SELECT *, count(*) OVER ()::int AS total FROM failing ORDER BY happened DESC, id DESC LIMIT $3
+     )
+     SELECT f.id, pr.title, pr.marketplace, f.kind, f.status, ${BRT_MINUTE("f.happened")} AS at, f.previewed, f.total,
+            coalesce((
+              SELECT jsonb_agg(jsonb_build_object('channel', e.channel, 'target', e.target, 'error', e.error) ORDER BY e.channel, e.target)
+              FROM (
+                SELECT DISTINCT ON (b.channel, b.target) b.channel, b.target, b.error
+                FROM publications b
+                WHERE b.post_id = f.id AND b.status = 'failed'
+                  AND NOT EXISTS (SELECT 1 FROM publications s
+                                  WHERE s.post_id = b.post_id AND s.channel = b.channel AND s.target = b.target AND s.status IN ('sent', 'manual'))
+                ORDER BY b.channel, b.target, b.id DESC
+              ) e), '[]'::jsonb) AS failures
+     FROM newest f JOIN products pr ON pr.id = f.product_id
+     ORDER BY f.happened DESC, f.id DESC`,
+    [...windowParams(r), limit],
+  );
+}
+
+export interface DeliveryTotals {
+  channel: string;
+  sent: number;
+  failed: number;
+  /** Failed tries whose destination got the post later, on a retry. */
+  recovered: number;
+}
+
+/** Automatic deliveries in the window (share buttons can't fail). */
+export async function deliveryTotals(db: Db, r: DashboardRange): Promise<DeliveryTotals[]> {
+  return db.query<DeliveryTotals>(
+    `SELECT b.channel,
+            count(*) FILTER (WHERE b.status = 'sent')::int AS sent,
+            count(*) FILTER (WHERE b.status = 'failed')::int AS failed,
+            count(*) FILTER (WHERE b.status = 'failed' AND EXISTS (
+              SELECT 1 FROM publications s
+              WHERE s.post_id = b.post_id AND s.channel = b.channel AND s.target = b.target
+                AND s.status IN ('sent', 'manual') AND s.id > b.id))::int AS recovered
+     FROM publications b
+     WHERE b.status IN ('sent', 'failed') AND ${inWindow("b.created_at")}
+     GROUP BY b.channel`,
+    windowParams(r),
+  );
+}
+
+export async function failedDeliverySeries(db: Db, r: DashboardRange): Promise<SeriesPoint[]> {
+  return db.query<SeriesPoint>(
+    `SELECT ${bucketOf("created_at")} AS bucket, channel AS series, count(*)::int AS value
+     FROM publications WHERE status = 'failed' AND ${inWindow("created_at")}
+     GROUP BY 1, 2`,
+    bucketParams(r),
+  );
+}
+
+/** Human clicks per hour of the day (Brasília) in the window: a guide for POSTING_HOURS. */
+export async function clicksByHour(db: Db, r: DashboardRange): Promise<{ hour: number; clicks: number }[]> {
+  return db.query<{ hour: number; clicks: number }>(
+    `SELECT extract(hour FROM c.clicked_at AT TIME ZONE 'America/Sao_Paulo')::int AS hour, count(*)::int AS clicks
+     FROM clicks c WHERE ${inWindow("c.clicked_at")} AND ${personClick(3)}
+     GROUP BY 1 ORDER BY 1`,
+    [...windowParams(r), BOT_UA.source],
+  );
+}
+
+/** Clicks of the posts each prompt version wrote, for posts published in the window; newest first. */
+export async function promptVersions(db: Db, r: DashboardRange): Promise<{ version: string; posts: number; clicks: number }[]> {
+  return db.query<{ version: string; posts: number; clicks: number }>(
+    `SELECT p.prompt_version AS version, count(DISTINCT p.id)::int AS posts, count(c.id)::int AS clicks
+     FROM posts p
+     LEFT JOIN links l ON l.post_id = p.id
+     LEFT JOIN clicks c ON c.code = l.code AND ${personClick(3)}
+     WHERE p.status IN ('published', 'partial') AND p.prompt_version IS NOT NULL AND ${inWindow("p.published_at")}
+     GROUP BY p.prompt_version ORDER BY max(p.id) DESC LIMIT 8`,
+    [...windowParams(r), BOT_UA.source],
+  );
 }

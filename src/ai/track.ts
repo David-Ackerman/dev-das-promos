@@ -7,7 +7,7 @@ import type { AiTracker } from "./client.ts";
 /**
  * Measures every AI call made with the returned config: one log line per attempt and
  * per call (Cloudflare observability, the Actions logs), and one row per call in
- * `ai_calls` (what /stats reads). Without `db` (dry runs) it only logs.
+ * `ai_calls` (what /admin's health tab reads). Without `db` (dry runs) it only logs.
  *
  * Saving never delays or breaks the work: the Worker passes `ctx.waitUntil` as `keep`;
  * jobs call `flush()` before closing the database.

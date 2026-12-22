@@ -13,7 +13,7 @@ import { brl } from "./util.ts";
  *   GET  /api/ofertas      JSON search (q, preco_max, loja, limite) — for ChatGPT GPT actions & co.
  *   GET  /api/ofertas/:id  one deal with its price history
  *   GET  /openapi.json     OpenAPI 3.1 description of the two endpoints above
- * Read-only, no login. Buy links use target "ai", so /stats shows "web ai" clicks.
+ * Read-only, no login. Buy links use target "ai", so the dashboard shows them as the AI channel.
  * Worker-safe: no node:* imports.
  */
 

@@ -42,6 +42,8 @@ jobs:
         run: node src/jobs/gh-export-env.ts
         env:
           VARS_JSON: ${{ toJSON(vars) }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          ADMIN_USER: ${{ secrets.ADMIN_USER }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           ALIEXPRESS_APP_SECRET: ${{ secrets.ALIEXPRESS_APP_SECRET }}
           AMAZON_CLIENT_ID: ${{ secrets.AMAZON_CLIENT_ID }}

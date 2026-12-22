@@ -1,3 +1,4 @@
+import { limitedCategory } from "../src/quality.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -579,5 +580,32 @@ describe("titleKeywords", () => {
     const { titleKeywords } = await import("../src/util.ts");
     assert.deepEqual(titleKeywords("Teclado Mecânico Redragon Kumara K552 Preto, com fio - 2 unidades"), ["teclado", "mecanico", "redragon", "kumara", "k552", "fio"]);
     assert.deepEqual(titleKeywords("SSD 1TB NVMe Kingston NV2", 3), ["ssd", "1tb", "nvme"]);
+  });
+});
+
+describe("home niche", () => {
+  const offer = (marketplace: string, id: string, discountPct = 40) => ({ marketplace, externalId: id, title: `Item ${id}`, productUrl: "https://s/p", priceCents: 10000, discountPct });
+  const stores = (picks: { marketplace: string }[]) => picks.map((p) => p.marketplace).sort();
+  const shopee = [1, 2, 3, 4, 5, 6].map((n) => offer("shopee", `s${n}`, 90));
+  const amazon = [1, 2, 3, 4, 5, 6].map((n) => offer("amazon", `a${n}`, 30));
+  const pick = (list: typeof shopee) => pickCandidates(list, { limit: 6, minDiscountPct: 0, secondary: { marketplace: "shopee", max: 2 } });
+
+  it("takes Amazon first and caps Shopee, even when Shopee scores higher", () => {
+    assert.deepEqual(stores(pick([...shopee, ...amazon])), ["amazon", "amazon", "amazon", "amazon", "shopee", "shopee"]);
+  });
+  it("fills with Shopee only when the others can't", () => {
+    assert.deepEqual(stores(pick(shopee)), Array(6).fill("shopee"));
+    assert.deepEqual(stores(pick([...shopee, amazon[0]!])), ["amazon", "shopee", "shopee", "shopee", "shopee", "shopee"]);
+  });
+
+  it("limits decor and appliances, not the tech around them", () => {
+    const of = (title: string, topic?: string) => limitedCategory({ title, marketplace: "amazon", externalId: "B0ABCDEF12", topic });
+    assert.equal(of("Suporte para Plantas em Madeira"), "decor");
+    assert.equal(of("Lava e Seca Samsung 11kg"), "appliances");
+    assert.equal(of("Rack para Sala com Painel"), "decor");
+    assert.equal(of("Ventilador Cooler Fan 120mm RGB"), undefined, "a PC fan isn't an appliance");
+    assert.equal(of("Air Fryer Mondial 5L"), "appliances");
+    assert.equal(of("Conjunto 3 peças de cerâmica", "vaso decorativo"), "decor");
+    for (const tech of ["Processador Ryzen 5 5600", "Suporte para Monitor", "Luminária de mesa LED", "Cadeira Gamer", "Echo Dot Alexa"]) assert.equal(of(tech), undefined, tech);
   });
 });

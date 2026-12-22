@@ -192,7 +192,7 @@ export function howToUse(marketplace: Marketplace, c: Coupon): string[] {
   return steps;
 }
 
-/** Product title for a coupon (admin lists, /stats). */
+/** Product title for a coupon (admin lists, the dashboard). */
 export function couponTitle(c: Coupon, store: string): string {
   return `Cupom ${c.code ? `${c.code} ` : ""}${discountLabel(c)} ${inStore(store)}`.replace(/\s+/g, " ");
 }

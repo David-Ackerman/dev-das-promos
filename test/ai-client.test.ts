@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { type AiCall, chat, type ChatRequest } from "../src/ai/client.ts";
 import { trackAiCalls } from "../src/ai/track.ts";
-import { formatStats } from "../src/bot.ts";
 import { generateCaption } from "../src/ai.ts";
 import { createTimer, duration } from "../src/timing.ts";
 import { mockFetch, testConfig } from "./helpers.ts";
@@ -86,13 +85,6 @@ describe("measuring AI calls", () => {
     } finally {
       f.restore();
     }
-  });
-
-  it("/stats shows each model's success rate and speed", () => {
-    const empty = { days: 7, posts: { published: 0, declined: 0, pending: 0 }, byChannel: [], byTarget: [], byMarketplace: [], topPosts: [], bestHours: [], siteViews: [], joins: [], byPrompt: [], x: { postsToday: 0, byStoreToday: {}, spentTodayUsd: 0, spentMonthUsd: 0, postsMonth: 0, repliesMonth: 0 } };
-    assert.doesNotMatch(formatStats({ ...empty, ai: [] }), /IA/);
-    const text = formatStats({ ...empty, ai: [{ task: "caption", model: "groq:x", calls: 40, ok: 38, p50_ms: 2140, p90_ms: 8000 }] });
-    assert.match(text, /• caption groq:x: 40×, 95% ok, 2,1s \/ 8,0s/);
   });
 });
 

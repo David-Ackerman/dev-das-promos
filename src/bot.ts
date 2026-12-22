@@ -42,7 +42,6 @@ import {
   dbNow,
   findPostByPreview,
   getPost,
-  getStats,
   adminPhotoFileId,
   forgetAdminPhoto,
   setAdminPhoto,
@@ -121,7 +120,7 @@ function inChat(m: ChatMember): boolean {
   return ["creator", "administrator", "member"].includes(m.status) || (m.status === "restricted" && m.is_member === true);
 }
 
-/** Joins and leaves in our groups, per invite link, for /stats. Users are kept only as a salted hash. */
+/** Joins and leaves in our groups, per invite link, for the dashboard. Users are kept only as a salted hash. */
 async function handleChatMember(cfg: Config, db: Db, u: ChatMemberUpdated): Promise<void> {
   const chatId = String(u.chat.id);
   if (!cfg.telegram.groupChatIds.includes(chatId)) return;
@@ -133,24 +132,28 @@ async function handleChatMember(cfg: Config, db: Db, u: ChatMemberUpdated): Prom
   else await recordLeave(db, chatId, userHash);
 }
 
-const HELP = `<b>Comandos</b>
-/pendentes — prévias esperando aprovação
-/fila — posts aprovados esperando o horário
-/resumo — monta o Top 10 da semana para enviar nos grupos
-/enquete — prévia da enquete dos grupos agora (<code>/enquete x</code>: a do X)
-/video id — gera um vídeo curto (Reels/TikTok) do post, com a legenda pronta
-/link nome — cria um link de convite com nome em cada grupo (ex.: /link ig-bio), para ver no /stats quem entrou por onde
-/stats [dias] — cliques e o que mais funciona (padrão 7 dias)
-/buscar — busca promoções agora (a busca automática roda às 6h, 12h e 18h)
-/cupom — posta um cupom de desconto (mande só /cupom para ver o formato)
-/id — mostra o id deste chat (útil para configurar grupos)
+/** /ajuda: the commands by use; the numbers are on the dashboard (src/admin/). */
+function helpText(cfg: Config): string {
+  return `<b>Criar</b>
+Mande um link de qualquer loja para virar prévia.
+/buscar — busca agora (sozinha às 6h, 12h e 18h)
+/cupom — cupom de desconto
+/resumo — Top 10 da semana
+/enquete — enquete dos grupos (<code>/enquete x</code>: do X)
+/video id — vídeo curto do post
 
-Nas prévias: ✅ aprova (entra na fila e sai no próximo horário livre), ❌ descarta, 🔄 gera outro texto, ✏️ usa o seu texto.
-Na fila: ⚡ publica agora, ↩️ volta para as prévias.\nDepois de aprovar, 🐦 abre o X com o post pronto (se X_MODE=share).
-Se algum canal falhar, 🔁 tenta de novo só onde faltou.
-Para escrever o texto você mesmo, toque ✏️ Meu texto (ou responda à prévia). Vale até o post sair da fila.
+<b>Acompanhar</b>
+/pendentes — esperando aprovação
+/fila — aprovados esperando o horário
+/link nome — link de convite com nome
+/id — id deste chat${cfg.admin ? `\n📊 <a href="${cfg.publicBaseUrl}/admin">Painel</a>: cliques, ofertas, canais, enquetes e saúde` : ""}
+
+<b>Botões</b>
+✅ aprovar · ❌ recusar · 🔄 outro texto · ✏️ meu texto
+⚡ publicar agora · ↩️ voltar à prévia · 🔁 reenviar o que faltou
 
 ${SUBMIT_HELP}`;
+}
 
 function isAdmin(cfg: Config, userId: number | undefined): boolean {
   return userId !== undefined && cfg.telegram.adminUserIds.includes(String(userId));
@@ -179,87 +182,6 @@ export async function regenerateCaption(cfg: Config, db: Db, post: PostRow): Pro
   const fresh = (await getPost(db, post.id)) as PostRow;
   await updatePreview(cfg, fresh, undefined, pendingKeyboard(fresh, cfg));
   if (caption.error) await aiBusyFallback(cfg, caption.error);
-}
-
-const seconds = (ms: number) => `${(ms / 1000).toFixed(1).replace(".", ",")}s`;
-
-export function formatStats(s: Awaited<ReturnType<typeof getStats>>, xBudgetUsd?: number): string {
-  const lines = [
-    `📊 <b>Últimos ${s.days} dias</b>`,
-    `Posts: ${s.posts.published} publicados · ${s.posts.declined} recusados · ${s.posts.pending} pendentes`,
-    ...(s.x.postsMonth
-      ? [
-          `🐦 X este mês: ${s.x.postsMonth} posts, ${s.x.repliesMonth} com link · US$ ${s.x.spentMonthUsd.toFixed(2)}` +
-            (xBudgetUsd ? ` de US$ ${xBudgetUsd.toFixed(2)}` : ""),
-        ]
-      : []),
-    "",
-    "<b>Cliques por canal</b>",
-    ...(s.byChannel.length
-      ? s.byChannel.map((c) => `• ${c.channel}: ${c.clicks} (${c.unique} pessoas)`)
-      : ["• nenhum clique ainda"]),
-    "",
-    ...(s.byTarget.length
-      ? [
-          "<b>Por grupo</b>",
-          ...s.byTarget.map((t) => `• ${t.channel} ${escapeHtml(t.target)}: ${t.clicks} (${t.unique} pessoas)`),
-          "",
-        ]
-      : []),
-    ...(s.siteViews.length
-      ? [
-          `<b>Site</b>: ${s.siteViews.reduce((n, v) => n + v.views, 0)} visitas (` +
-            s.siteViews.map((v) => `${v.source ? escapeHtml(v.source) : "direto"} ${v.views}`).join(" · ") +
-            ")",
-          "",
-        ]
-      : []),
-    ...(s.joins.length
-      ? [
-          "<b>Entradas nos grupos</b>",
-          ...s.joins.map(
-            (j) =>
-              `• ${j.link_name ? escapeHtml(j.link_name) : "link público / adicionados"}: ${j.joins} entraram, ${j.leaves} saíram` +
-              (j.old7 ? `, ${Math.round((j.stayed7 / j.old7) * 100)}% ficaram 7 dias` : ""),
-          ),
-          "",
-        ]
-      : []),
-    "<b>Por loja</b>",
-    ...(s.byMarketplace.length
-      ? s.byMarketplace.map(
-          (m) => `• ${m.marketplace}: ${m.clicks} cliques em ${m.posts} posts (${m.posts ? (m.clicks / m.posts).toFixed(1) : 0}/post)`,
-        )
-      : ["• nada publicado"]),
-    "",
-    ...(s.bestHours.length
-      ? [`<b>Melhores horários</b>: ${s.bestHours.map((h) => `${h.hour}h (${h.clicks})`).join(" · ")}`, ""]
-      : []),
-    "<b>Top produtos</b>",
-    ...(s.topPosts.length
-      ? s.topPosts.map(
-          (p, i) => `${i + 1}. ${escapeHtml(truncate(p.title, 50))} — ${p.clicks} cliques (${p.marketplace}, -${p.discount_pct}%)`,
-        )
-      : ["—"]),
-    ...(s.byPrompt.length
-      ? [
-          "",
-          "<b>Por versão do prompt</b>",
-          ...s.byPrompt.map((p) => `• ${escapeHtml(p.version)}: ${p.clicks} cliques em ${p.posts} posts (${(p.clicks / p.posts).toFixed(1)}/post)`),
-        ]
-      : []),
-    ...(s.ai.length
-      ? [
-          "",
-          "<b>IA</b> (por tarefa e modelo; tempo mediano / p90)",
-          ...s.ai.map(
-            (a) =>
-              `• ${a.task} ${escapeHtml(a.model)}: ${a.calls}×, ${Math.round((a.ok / a.calls) * 100)}% ok, ${seconds(a.p50_ms)} / ${seconds(a.p90_ms)}`,
-          ),
-        ]
-      : []),
-  ];
-  return lines.join("\n");
 }
 
 /** Starts a GitHub Actions workflow of this repo (needs GH_DISPATCH_TOKEN + GH_REPO). */
@@ -646,13 +568,8 @@ async function handleMessage(cfg: Config, db: Db, msg: TgMessage) {
     case "/start":
     case "/ajuda":
     case "/help":
-      await sendText(token, chatId, HELP, SEARCH_AGAIN);
+      await sendText(token, chatId, helpText(cfg), SEARCH_AGAIN);
       return;
-    case "/stats": {
-      const days = Math.min(Math.max(Number.parseInt(text.split(/\s+/)[1] ?? "7", 10) || 7, 1), 365);
-      await sendText(token, chatId, formatStats(await getStats(db, days), cfg.x.mode === "thread" ? cfg.x.monthlyBudgetUsd : undefined));
-      return;
-    }
     case "/pendentes": {
       const pending = await listPending(db);
       await sendText(
@@ -700,7 +617,7 @@ async function handleMessage(cfg: Config, db: Db, msg: TgMessage) {
         );
         lines.push(`${group}: ${escapeHtml(link.invite_link)}`);
       }
-      await sendText(token, chatId, `🔗 Link "<b>${escapeHtml(name)}</b>":\n${lines.join("\n")}\n\nQuem entrar por ele aparece em /stats como "${escapeHtml(name)}".`);
+      await sendText(token, chatId, `🔗 Link "<b>${escapeHtml(name)}</b>":\n${lines.join("\n")}\n\nQuem entrar por ele aparece no painel (Canais e origens) como "${escapeHtml(name)}".`);
       return;
     }
     case "/resumo":

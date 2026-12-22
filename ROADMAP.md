@@ -52,7 +52,7 @@ Category pages, admin photos and weekly polls are built and reviewed but not com
 
 | # | Feature | Why | Effort |
 |---|---|---|---|
-| 1 | **Member referral links + monthly ranking** (`/convite`, `/ranking`, "Hall da Fama" with admin ✅) | Cheapest way to get new members; join tracking already exists | M |
+| 1 | **Member referral links + monthly ranking** (`/convite`, `/ranking`, "Hall da Fama" with admin ✅). Only after the pilot, within the [member rewards rules](#member-rewards-rules-and-concerns) | Cheapest way to get new members; join tracking already exists | M |
 | 2 | **Keyword and category alerts by DM** (`/alerta ssd 1tb`, `/alerta categoria monitores`, `/alertas`, `/parar`). Categories make the second form free: `categoryOf` already tags every deal | Keeps people who mute the feed; gets them to start the bot | M |
 | 3 | 🆕 **Categories for AI agents and feed readers**: a `categoria` filter on `/api/ofertas` and the MCP `search_deals` tool, and `/categoria/:slug/feed.xml` | "Ofertas de SSD" asked to ChatGPT/Claude can answer from one niche; RSS per niche for Feedly users | S |
 | 4 | 🆕 **Poll results in `/stats`**: votes per week and audience, votes ÷ members as an engagement number, the active winners and until when | Tells whether the polls are worth keeping, next to clicks and joins | S |
@@ -63,6 +63,64 @@ Category pages, admin photos and weekly polls are built and reviewed but not com
 | 9 | 🆕 **Price strip on the admin's photo, on request** (a 🏷️ button: the photo as sent, with the brand strip and price under it, like the AI scenes) | Blocked-Amazon posts look like the rest of the feed, without touching the photo itself | M |
 | 10 | **Branded image cards: the rest.** The card with logo, price and store is shipped for the AI-scene and cut-out paths (`src/jobs/brand-art.ts`); still open: a 1200×675 version for X | Better-looking posts on X | M |
 | 11 | 🆕 **WhatsApp poll votes** through the Evolution webhook (`messages.update` poll votes), so the groups' result counts WhatsApp too. Spike first: the gateways' vote events are not reliable today | WhatsApp members vote, but only Telegram is counted | M |
+
+### Member rewards: rules and concerns
+
+These apply to #1 and to any later reward. **Reward bringing people who stay, never clicks or
+purchases.** Sources checked on 2026-12-15; this is not legal advice.
+
+**Affiliate and legal limits**
+
+- **Amazon:** no compensation, reward or incentive (money, discounts, points, loyalty programs)
+  for using our links ([policies](https://associados.amazon.com.br/help/operating/policies), item g).
+- **Prizes:** promotional draws, gifts, contests and similar need prior authorization, only
+  companies can get it, and prizes can't be cash, so no PIX
+  ([Lei 5.768/1971](https://www2.camara.leg.br/legin/fed/lei/1970-1979/lei-5768-20-dezembro-1971-357812-normaatualizada-pl.pdf), art. 1).
+  The exception for purely cultural contests (art. 3, II) is narrow: ask a lawyer before any prize.
+- **Shopee** ([terms](https://help.shopee.com.br/portal/article/76443-Programa-de-Afiliados-da-Shopee---Termos-e-Condi%c3%a7%c3%b5es)):
+  no duplicate content to the same audience (4.4 j). Our own affiliate coupons may be shared with
+  followers (13.1), but using them as prizes is unclear.
+- Members share their invite link, never affiliate links.
+- [ ] 👤 Ask Shopee what "plataformas digitais de terceiros" (4.4 o) covers.
+
+**What we can give**
+
+| Reward | Decision |
+|---|---|
+| Name in the monthly "Hall da Fama", if the member agrees | Start here |
+| Choose a search category for a week, with admin ✅ | Start here |
+| Group goal that unlocks a themed deals night for everyone | OK |
+| More keyword alerts | Later, needs #2 |
+| Shopee coupons | Share with everyone, don't award |
+| Early-access channel | Not now: repeats deals to the same audience |
+| Gift cards, gadgets | No, unless authorized |
+| Cash, PIX, cashback, points for clicks or purchases | Never |
+
+**Pilot before building (3 weeks, no code)**
+
+- [ ] 👤 Check that the bot is a group admin with permission to invite.
+- [ ] 👤 Give 5 active members a `/link ref-<nickname>` link. Promise only recognition and the category choice.
+- [ ] 👤 After 21 days read `/stats 21`. It counts rejoins again and shows retention only for joins
+      at least 7 days old, so read it as an estimate.
+- [ ] 👤 Decide (starting thresholds, not benchmarks): **15+ joins and 70%+ staying 7 days**, build #1;
+      many joins but low retention, improve deal quality first; almost no joins, don't build it.
+
+**To solve when building #1**
+
+- [ ] Count a referral after 7 days in the group, once per person, ever.
+- [ ] Exclude earlier members. `recordLeave` saves nothing for people who joined before tracking
+      started, so today they would look new when they rejoin.
+- [ ] Block self-referrals.
+- [ ] Identify the referrer by the invite link's URL: link names aren't unique.
+- [ ] Hash members with their own stable salt. Today it is the webhook secret, so changing that
+      breaks leave matching and duplicate detection. Keep the existing hashes matchable.
+- [ ] Open only `/convite` to non-admins, in private chat. Every other command stays admin-only.
+- [ ] Get consent before showing a name, and update `/privacidade` for what is stored about referrers.
+- [ ] Decide what happens when a member's category and the groups' poll winner are active together
+      (`activePollWinner` returns only one).
+- [ ] Nothing is posted or applied without admin ✅.
+- Known limits: fake accounts can't be fully blocked (one more reason for non-cash rewards), and
+  WhatsApp joins aren't tracked, so this is Telegram-only.
 
 ## 6. Technical debt and known limits (from the December review)
 

@@ -58,6 +58,29 @@ export interface Branded {
   plain?: UploadedImage;
 }
 
+export interface ImageAttempt {
+  model: string;
+  /** rejected = it answered, but blank or on white; budget = not tried, the month's money was used up. */
+  outcome: "ok" | "error" | "rejected" | "budget";
+  ms: number;
+  error?: string;
+}
+
+export type ImageFallback = "failed" | "daily_limit" | "budget" | "no_model";
+
+/** What happened to one photo, for /admin's health tab (`image_runs`). */
+export interface ImageReport {
+  /** kept = the photo had a problem and stayed; skipped = no usable photo; error = the picture never reached the post. */
+  outcome: "store" | "ai" | "branded" | "kept" | "skipped" | "error";
+  problem?: "white" | "text" | "forced";
+  /** Why there was no AI scene. */
+  fallback?: ImageFallback;
+  detail?: string;
+  /** The photo check didn't answer, so the pixels decided. */
+  checkError?: string;
+  attempts: ImageAttempt[];
+}
+
 /** Pixel work (src/jobs/image-tools.ts). Passed in by the jobs: it needs a native library. */
 export interface ImageTools {
   analyze(photo: UploadedImage): Promise<{ whiteBackground: boolean; blank: boolean }>;
@@ -136,8 +159,13 @@ export interface ImageDeps {
   /** Remembers an image a model made (and its cost). */
   record?: (model: string, costUsd: number) => Promise<void>;
   tools?: ImageTools;
+  /** Told what happened, once per decision (never in a dry run). Its failure changes nothing. */
+  report?: (report: ImageReport) => void | Promise<void>;
   log?: (msg: string) => void;
 }
+
+/** What a decision notes down for its ImageReport on the way. */
+type Trace = Omit<ImageReport, "outcome">;
 
 /** The AI part: every model in order, within the daily limit and the monthly money. */
 async function aiScene(
@@ -147,29 +175,43 @@ async function aiScene(
   title: string,
   scene: string,
   deps: ImageDeps,
+  trace: Trace,
 ): Promise<{ image: UploadedImage; model: string } | { why: string }> {
   const log = deps.log ?? (() => {});
   const models = imageModels(cfg);
-  if (!models.length) return { why: "sem modelo de imagem" };
-  if ((await deps.generatedToday()) >= cfg.dailyLimit) return { why: `limite de ${cfg.dailyLimit} imagens de IA por dia atingido` };
+  if (!models.length) {
+    trace.fallback = "no_model";
+    return { why: "sem modelo de imagem" };
+  }
+  if ((await deps.generatedToday()) >= cfg.dailyLimit) {
+    trace.fallback = "daily_limit";
+    return { why: `limite de ${cfg.dailyLimit} imagens de IA por dia atingido` };
+  }
   let why = "";
   for (const model of models) {
     const cost = imageCost(cfg, model);
     if (cost > 0 && ((await deps.paidThisMonth?.()) ?? 0) + cost > cfg.paidMonthlyUsd + 1e-9) {
       why = `orçamento de US$ ${cfg.paidMonthlyUsd} por mês para imagens pagas atingido`;
+      trace.attempts.push({ model, outcome: "budget", ms: 0 });
       continue;
     }
+    const startedAt = Date.now();
+    let answered = false;
     try {
       const image = await generateScene(ai, cfg, model, photo, title, scene, deps.tools);
       await deps.record?.(model, cost); // billed even if we turn the picture down
+      answered = true;
       const result = await deps.tools?.analyze(image).catch(() => undefined);
       if (result && (result.blank || result.whiteBackground)) throw new Error(`${model}: the picture came out blank or on white`);
+      trace.attempts.push({ model, outcome: "ok", ms: Date.now() - startedAt });
       return { image, model };
     } catch (error) {
+      trace.attempts.push({ model, outcome: answered ? "rejected" : "error", ms: Date.now() - startedAt, error: errorMessage(error) });
       log(`scene generation failed: ${errorMessage(error)}`);
       why = `a IA de imagem falhou: ${truncate(errorMessage(error), 120)}`;
     }
   }
+  trace.fallback = trace.attempts.every((a) => a.outcome === "budget") ? "budget" : "failed";
   return { why };
 }
 
@@ -184,6 +226,34 @@ export async function decideImage(
   product: { title: string; imageUrl?: string | null; marketplace: string; offer?: Offer },
   deps: ImageDeps,
   opts: { force?: boolean; dryRun?: boolean } = {},
+): Promise<ImageDecision> {
+  const trace: Trace = { attempts: [] };
+  const decision = await decide(ai, cfg, product, deps, opts, trace);
+  if (deps.report && !opts.dryRun) {
+    try {
+      await deps.report(reportOf(decision, trace));
+    } catch (error) {
+      deps.log?.(`image report not saved: ${errorMessage(error)}`);
+    }
+  }
+  return decision;
+}
+
+function reportOf(decision: ImageDecision, trace: Trace): ImageReport {
+  if (decision.kind === "unusable") return { ...trace, outcome: "skipped", detail: decision.note };
+  if (decision.kind === "store") {
+    return decision.note ? { ...trace, outcome: "kept", detail: trace.detail ?? decision.note } : { ...trace, outcome: "store" };
+  }
+  return { ...trace, outcome: decision.model === "branded" ? "branded" : "ai" };
+}
+
+async function decide(
+  ai: AiConfig,
+  cfg: ImageConfig,
+  product: { title: string; imageUrl?: string | null; marketplace: string; offer?: Offer },
+  deps: ImageDeps,
+  opts: { force?: boolean; dryRun?: boolean },
+  trace: Trace,
 ): Promise<ImageDecision> {
   const log = deps.log ?? (() => {});
   const { tools } = deps;
@@ -202,6 +272,7 @@ export async function decideImage(
   if (checkModel && !checkTask?.off) {
     check = await checkPhoto(ai, checkModel, photo, product.title).catch((error) => {
       log(`photo check failed: ${errorMessage(error)}`);
+      trace.checkError = errorMessage(error);
       return undefined;
     });
   }
@@ -212,21 +283,25 @@ export async function decideImage(
 
   const problem = opts.force ? "nova imagem" : text ? "foto da loja com muito texto" : "foto da loja com fundo branco";
   if (opts.dryRun) return { kind: "store", note: `${problem}: geraria uma cena (${check?.scene || "cena padrão"})` };
-  const made = await aiScene(ai, cfg, photo, product.title, check?.scene ?? "", deps);
+  trace.problem = opts.force ? "forced" : text ? "text" : "white";
+  const made = await aiScene(ai, cfg, photo, product.title, check?.scene ?? "", deps, trace);
   const withPrice = ({ image, plain }: Branded) => ({ image, priced: plain && product.offer ? { plain, priceCents: product.offer.priceCents } : undefined });
   if ("image" in made) {
     const framed = await tools?.frame(made.image, product.offer).catch((error) => {
       log(`logo and price not added to the scene: ${errorMessage(error)}`);
+      trace.detail = `cena sem logo e preço: ${errorMessage(error)}`;
       return undefined;
     });
     return { kind: "generated", ...withPrice(framed ?? { image: made.image }), model: made.model, note: `🖼️ imagem de IA (${problem})` };
   }
+  trace.detail = made.why;
   // The free fallback: only for white backgrounds (or on request); it wouldn't remove text.
   if (tools && (white || opts.force)) {
     try {
       return { kind: "generated", ...withPrice(await tools.brand(photo, product.offer)), model: "branded", note: `🖼️ fundo da marca (${problem}; ${made.why})` };
     } catch (error) {
       log(`branded background failed: ${errorMessage(error)}`);
+      trace.detail = `o fundo da marca falhou: ${errorMessage(error)}; ${made.why}`;
     }
   }
   return { kind: "store", note: `${problem}; ${made.why}` };

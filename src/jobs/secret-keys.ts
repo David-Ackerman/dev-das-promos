@@ -5,6 +5,8 @@
 // (test/unit.test.ts checks they match). Variables need no list: they are
 // passed whole with `toJSON(vars)`.
 export const SECRET_KEYS = [
+  "ADMIN_PASSWORD",
+  "ADMIN_USER",
   "AI_API_KEY",
   "ALIEXPRESS_APP_SECRET",
   "AMAZON_CLIENT_ID",

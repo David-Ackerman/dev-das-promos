@@ -20,6 +20,8 @@ export function createTimer(now: () => number = Date.now) {
     total: () => now() - startedAt,
     /** Time spent in these steps together. */
     of: (...steps: string[]) => steps.reduce((ms, s) => ms + (spent.get(s) ?? 0), 0),
+    /** Milliseconds per step. */
+    steps: () => Object.fromEntries(spent),
     /** "housekeeping 4s · Shopee 41s · …", in the order the steps first ended. */
     breakdown: () => [...spent].map(([step, ms]) => `${step} ${duration(ms)}`).join(" · "),
   };

@@ -4,7 +4,7 @@ Finds Amazon and Shopee deals a few times a day and turns them into posts with y
 
 ```
 GitHub Actions (started 3x/day by the Worker) Cloudflare Worker (always on, free)
- ├─ fetch Shopee / Amazon deals               ├─ /telegram/webhook  ✅ ❌ 🔄 buttons, /stats …
+ ├─ fetch Shopee / Amazon deals               ├─ /telegram/webhook  ✅ ❌ 🔄 buttons, /admin
  ├─ pick the best (discount, commission,      │     └─ on ✅: queue → Telegram groups, WhatsApp, X
  │  sales, no repeats, no fake discounts)     ├─ every 5 min: publish the next queued post
  ├─ affiliate link + AI text                  ├─ /  public page with the live deals
@@ -46,7 +46,16 @@ Everything runs on free plans: **GitHub Actions**, **Cloudflare Workers** and **
 
 Each preview also tells you, from our own price history, whether the deal is real: **📉** lowest price we've seen in 30 days, **↔️** same price as before, or **⚠️** it was recently cheaper (with the price). Only you see that line.
 
-Bot commands: `/stats 7` shows clicks per channel, per group, per store, the best hours and the top products. `/pendentes` lists posts waiting for you. `/fila` shows the queue. `/resumo` builds the weekly Top 10. `/enquete` proposes the weekly poll now. `/buscar` looks for deals right now. `/id` shows the id of the chat it's sent in, which you need when setting up groups.
+**Admin dashboard.** `PUBLIC_BASE_URL/admin`, with the login you set in the `ADMIN_USER` and `ADMIN_PASSWORD` Secrets (password of 12+ characters; then run **Deploy**). The tabs share a period selector (today, 7, 30, 90 days or any dates up to a year; past 92 days the charts go week by week):
+
+- **Visão geral:** clicks, posts, Telegram joins and what X and AI images cost, per day, against the previous period, plus this month's budgets.
+- **Ofertas:** the most clicked deals with store, category, price and discount, and the deals posted over 24h ago that nobody ever clicked.
+- **Canais e origens:** Telegram, WhatsApp, X, site and AI side by side, each group, each `?src=` link and each invite link.
+- **Categorias:** clicks per category and per store, over time, against the previous period and by channel.
+- **Enquetes:** the 4 options each next poll would propose and the clicks behind them, then past polls with their votes and winners, and the winner in effect.
+- **Saúde:** the last search (and a warning when a scheduled one didn't run), failed posts and why, how often AI images fail or fall back, and polls that got stuck. It records from the deploy on.
+
+Bot commands: `/ajuda` lists them (the numbers are on the dashboard). `/pendentes` lists posts waiting for you. `/fila` shows the queue. `/resumo` builds the weekly Top 10. `/enquete` proposes the weekly poll now. `/buscar` looks for deals right now. `/id` shows the id of the chat it's sent in, which you need when setting up groups.
 
 ## Setup (one time, about 30 minutes)
 
@@ -79,6 +88,7 @@ In the repo, go to **Settings → Environments → production** (create it if it
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `AMAZON_CLIENT_ID`, `AMAZON_PARTNER_TAG`, `AMAZON_KEYWORDS` |
 | `SHOPEE_APP_SECRET`, `AMAZON_CLIENT_SECRET` | `AI_MODEL`, `WHATSAPP_MODE`, `X_MODE`, `MIN_DISCOUNT_PCT`… |
 | `AI_API_KEY` (and X/WhatsApp keys if used) | |
+| `ADMIN_USER`, `ADMIN_PASSWORD` (optional: the `/admin` dashboard) | |
 
 To focus on a niche, set `SHOPEE_KEYWORDS` (what to search for), `BLOCKED_WORDS` (titles to skip, e.g. `capinha,película`) and `NICHE` (who the group is for, so the AI writes for them).
 
@@ -139,7 +149,7 @@ For posting deals, a **channel** works better than a group: only you post, so of
 The bot treats channels like groups: make it an admin with permission to post, send `/id` in the channel (the bot answers with the channel id, then you can delete both messages), and add that id to `TELEGRAM_GROUP_IDS`. Public channels can also be written as `@channelname`.
 
 ## Post texts
-The AI writes **one short line about what the product does for you**, in the tone of a friend in the group: "Nike Air Max pra você pisar fofo", "Esse teclado vai melhorar sua gameplay", "Placa de vídeo com RGB dá mais FPS". It changes the angle from post to post (the scene of use, who'll like it, a funny exaggeration, a question) and never talks about money or "bolso", since the price is right below: the AI sees the channel's latest lines and must not repeat them. No jokes unrelated to the product and no salesy words like "imperdível" or "corre". Below it the bot adds a **short product name** written by the AI ("Smartwatch Bettdow" instead of the store's long title; the site keeps the full title), the photo and the price. No "#publi" line by default; set `POST_FOOTER` to add one. Without AI (or when every model is busy) a simple line with the product name is used. The examples the AI learns from are in `src/ai/prompts/caption.ts`; add your own there and bump its `version` (`/stats` then compares clicks per version). To change only the models, temperature or timeouts of one AI task, set the `AI_TASKS` variable (see `.env.example`); `npm run ai:check` tries a change side by side first.
+The AI writes **one short line about what the product does for you**, in the tone of a friend in the group: "Nike Air Max pra você pisar fofo", "Esse teclado vai melhorar sua gameplay", "Placa de vídeo com RGB dá mais FPS". It changes the angle from post to post (the scene of use, who'll like it, a funny exaggeration, a question) and never talks about money or "bolso", since the price is right below: the AI sees the channel's latest lines and must not repeat them. No jokes unrelated to the product and no salesy words like "imperdível" or "corre". Below it the bot adds a **short product name** written by the AI ("Smartwatch Bettdow" instead of the store's long title; the site keeps the full title), the photo and the price. No "#publi" line by default; set `POST_FOOTER` to add one. Without AI (or when every model is busy) a simple line with the product name is used. The examples the AI learns from are in `src/ai/prompts/caption.ts`; add your own there and bump its `version` (the dashboard's **Ofertas** tab then compares clicks per version). To change only the models, temperature or timeouts of one AI task, set the `AI_TASKS` variable (see `.env.example`); `npm run ai:check` tries a change side by side first.
 
 ## Product photos
 Store photos on a plain white background (every Amazon main photo) look flat in the feed, and some Shopee photos are covered in text. With `IMAGE_MODEL` set, the search checks each photo and swaps those for an **AI image of the same product in the place it's used** (kitchen, desk, gamer setup…), filling the whole frame, with no text. The logo, price, discount and store go in a strip below the scene, so nothing covers it.
@@ -189,7 +199,7 @@ Every published deal gets its own page (`/oferta/123-nome-do-produto`) with the 
 
 ## What we track
 - Every channel and every group gets its **own** `/go/<code>` link, so you can compare Telegram group A, group B, WhatsApp and X.
-- Clicks from link-preview robots (Telegram, WhatsApp and X fetch the link to draw the preview) are flagged and **left out** of `/stats`.
+- Clicks from link-preview robots (Telegram, WhatsApp and X fetch the link to draw the preview) are flagged and **left out** of `/admin`. People using the X or Telegram in-app browser are not robots; `/admin` also recounts older clicks that were flagged that way.
 - Shopee links carry the post's `ref` as a **sub-id**, so Shopee's own conversion report shows which post made each sale. Amazon links stay exactly as Amazon returns them, because changing them can break attribution, so for Amazon we only see clicks.
 - `price_snapshots` keeps every price we've seen. The preview uses it to warn you about fake "discounts".
 
@@ -212,10 +222,13 @@ npm run typecheck
 Add a new file such as `migrations/002_something.sql`. Never edit or delete an applied file, and only use `ADD`/`CREATE` (a test rejects `DROP`, `TRUNCATE` and `DELETE`). It's applied automatically on the next deploy.
 
 ## Restoring a backup
+Keep `BACKUP_PASSPHRASE` in your password manager too: GitHub never shows a secret again, and without it the backups can't be opened.
+
 Easiest: **Actions → Restore database → Run workflow** with the artifact name (e.g. `db-backup-21`, from **Actions → Backup database → a run → Artifacts**). It only runs when the database has no tables, so it can't overwrite live data; then run **Deploy**.
 
-By hand: download `backup.dump` from **Actions → Backup database → a run → Artifacts**, then run:
+By hand: download `backup.dump.gpg` from **Actions → Backup database → a run → Artifacts**, then run:
 ```bash
+gpg -o backup.dump -d backup.dump.gpg   # asks for BACKUP_PASSPHRASE
 pg_restore --no-owner --no-acl -d "$DATABASE_URL" backup.dump
 ```
 Neon also lets you restore to any point in the last 6 hours (free plan).

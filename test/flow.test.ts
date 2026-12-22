@@ -8,7 +8,7 @@ import { healTemplateCaptions, runCollect } from "../src/collect.ts";
 import { createNodeDb } from "../src/db-node.ts";
 import { trackAiCalls } from "../src/ai/track.ts";
 import { generateCaption } from "../src/ai.ts";
-import { getStats } from "../src/repo.ts";
+import { aiUsage, channelClicks, inviteJoins } from "../src/repo.ts";
 import { createHandler } from "../src/http.ts";
 import { migrate } from "../src/migrate.ts";
 import { askText } from "../src/manual.ts";
@@ -30,6 +30,8 @@ const hasDb = await (async () => {
 })();
 
 const suffix = Date.now().toString(36);
+/** The dashboard queries' window, up to tomorrow. */
+const lastWeek = () => ({ start: new Date(Date.now() - 7 * 86_400_000), end: new Date(Date.now() + 86_400_000), prevStart: new Date(0), prevEnd: new Date(0), unit: "day" as const });
 const shopeeOffers = (): Candidate[] => [
   { marketplace: "shopee", externalId: `s-big-${suffix}`, title: "Fone Bluetooth TWS", imageUrl: "https://img/x.jpg", productUrl: "https://shopee.com.br/p/1", priceCents: 4990, originalPriceCents: 9980, discountPct: 50, sales: 3000 },
   { marketplace: "shopee", externalId: `s-mid-${suffix}`, title: "Air Fryer 4L", productUrl: "https://shopee.com.br/p/2", priceCents: 29900, originalPriceCents: 39900, discountPct: 25 },
@@ -61,7 +63,7 @@ describe("full flow", { skip: !hasDb && "no test database" }, () => {
       await flush();
       const rows = await db.query<{ model: string; outcome: string; runtime: string }>(`SELECT model, outcome, runtime FROM ai_calls WHERE model LIKE $1`, [`${tag}%`]);
       assert.deepEqual(rows.map((r) => ({ ...r })), Array(2).fill({ model: `${tag}-ok`, outcome: "ok", runtime: "jobs" }), "one row per call");
-      const ai = (await getStats(db, 1)).ai.filter((a) => a.model.startsWith(tag)).sort((a, b) => a.model.localeCompare(b.model));
+      const ai = (await aiUsage(db, lastWeek())).filter((a) => a.model.startsWith(tag)).sort((a, b) => a.model.localeCompare(b.model));
       assert.deepEqual(ai.map((a) => [a.task, a.model, a.calls, a.ok]), [["caption", `${tag}-busy`, 2, 0], ["caption", `${tag}-ok`, 2, 2]]);
       assert.ok(ai.every((a) => Number.isInteger(a.p50_ms) && a.p90_ms >= a.p50_ms));
     } finally {
@@ -178,14 +180,6 @@ describe("full flow", { skip: !hasDb && "no test database" }, () => {
       await hook({ update_id: 6, callback_query: { id: "q3", from: { id: 111 }, data: `d:${mid.id}` } });
       await flush();
       assert.equal((await db.query<{ status: string }>(`SELECT status FROM posts WHERE id=$1`, [mid.id]))[0]!.status, "declined");
-
-      // 8. Stats
-      await hook({ update_id: 7, message: { message_id: 6, chat: { id: 111, type: "private" }, from: { id: 111 }, text: "/stats 30" } });
-      await flush();
-      const statsMsg = f.to("sendMessage").at(-1)!.body.text as string;
-      assert.match(statsMsg, /Cliques por canal/);
-      assert.match(statsMsg, /telegram: \d+/);
-      assert.match(statsMsg, /Fone Bluetooth TWS — 1 cliques/);
 
       // 9. /id works for anyone (for setting up groups)
       await hook({ update_id: 8, message: { message_id: 7, chat: { id: -1009, type: "supergroup" }, from: { id: 5 }, text: "/id@meubot" } });
@@ -390,15 +384,15 @@ describe("full flow", { skip: !hasDb && "no test database" }, () => {
         new Request("https://w/telegram/webhook", {
           method: "POST",
           headers: { "x-telegram-bot-api-secret-token": "secret_secret_secret" },
-          body: JSON.stringify({ update_id: 1, message: { message_id: 1, chat: { id: 111, type: "private" }, from: { id: 111 }, text: "/stats" } }),
+          body: JSON.stringify({ update_id: 1, message: { message_id: 1, chat: { id: 111, type: "private" }, from: { id: 111 }, text: "/ajuda" } }),
         }),
         {},
         ctx,
       );
       await flush();
-      const stats = f.to("sendMessage").at(-1)!.body.text as string;
-      assert.match(stats, /Por grupo/);
-      assert.ok(stats.includes(`telegram ${link!.target}: `), stats);
+      assert.match(f.to("sendMessage").at(-1)!.body.text as string, /\/buscar/);
+      const clicks = await channelClicks(db, lastWeek());
+      assert.ok(clicks.some((c) => c.channel === "telegram" && c.target === link!.target), "clicks are counted per group");
     } finally {
       f.restore();
     }
@@ -1315,8 +1309,8 @@ describe("full flow", { skip: !hasDb && "no test database" }, () => {
         `UPDATE member_joins SET joined_at = joined_at - interval '8 days', left_at = left_at - interval '8 days' WHERE link_name = $1`,
         [name],
       );
-      await send({ update_id: 1, message: { message_id: 2, chat: { id: 111, type: "private" }, from: { id: 111 }, text: "/stats 30" } });
-      assert.match(f.to("sendMessage").at(-1)!.body.text, new RegExp(`${name}: 2 entraram, 1 saíram, 50% ficaram 7 dias`));
+      const invite = (await inviteJoins(db, { ...lastWeek(), start: new Date(Date.now() - 30 * 86_400_000) })).find((i) => i.link_name === name)!;
+      assert.deepEqual([invite.joins, invite.leaves, invite.stayed7, invite.old7], [2, 1, 1, 2]);
     } finally {
       f.restore();
     }

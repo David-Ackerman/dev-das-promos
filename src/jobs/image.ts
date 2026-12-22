@@ -5,9 +5,9 @@
 import { trackAiCalls } from "../ai/track.ts";
 import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
-import { decideImage } from "../images.ts";
+import { decideImage, type ImageReport } from "../images.ts";
 import { adminPhotoUrl, postImageUrl, swapPreviewImage } from "../preview.ts";
-import { generatedImagesToday, getPost, paidImageSpendThisMonth, recordImageUsage, setPostImage } from "../repo.ts";
+import { generatedImagesToday, getPost, paidImageSpendThisMonth, recordImageRun, recordImageUsage, setPostImage } from "../repo.ts";
 import { sendText } from "../telegram.ts";
 import { imageTools } from "./image-tools.ts";
 import type { PostRow } from "../types.ts";
@@ -25,8 +25,12 @@ const settings = loadConfig(process.env);
 const db = createNodeDb(settings.databaseUrl);
 const { cfg, flush } = trackAiCalls(settings, db, "jobs");
 const tell = (html: string) => sendText(cfg.telegram.botToken, cfg.telegram.adminChatId, html).catch(() => {});
+let report: ImageReport | undefined;
+let found: PostRow | undefined;
+let failure: string | undefined;
 try {
   const post = await getPost(db, postId);
+  found = post;
   if (!post) throw new Error(`Post #${postId} not found`);
   if (post.status !== "pending" && post.status !== "queued") {
     await tell(`O post #${postId} já foi publicado: a imagem não muda mais.`);
@@ -51,6 +55,7 @@ try {
         paidThisMonth: () => paidImageSpendThisMonth(db),
         record: (model, costUsd) => recordImageUsage(db, model, costUsd),
         tools: imageTools,
+        report: (r) => void (report = r),
         log: console.log,
       },
       { force: mode === "force" },
@@ -75,9 +80,15 @@ try {
     }
   }
 } catch (error) {
+  failure = errorMessage(error);
   await tell(`⚠️ Não consegui trocar a imagem do #${postId}: ${escapeHtml(errorMessage(error))}`);
   throw error;
 } finally {
+  if (found && (report || failure)) {
+    // A picture that was made but never reached the preview is an error, whatever the decision was.
+    const run: ImageReport = failure ? { ...report, attempts: report?.attempts ?? [], outcome: "error", detail: failure } : report!;
+    await recordImageRun(db, { ...run, source: "job", postId: found.id, title: found.title }).catch((e) => console.warn(`image_runs: ${errorMessage(e)}`));
+  }
   await flush();
   await db.close();
 }

@@ -1,16 +1,17 @@
-import { CATEGORIES, categoryBySlug, categoryLabel, categoryOf } from "./categories.ts";
+import { CATEGORIES, categoryBySlug, categoryLabel } from "./categories.ts";
 import { CHANNELS } from "./channels/index.ts";
 import type { ChannelAdapter, PollAbility } from "./channels/types.ts";
 import type { Config, PollAudience } from "./config.ts";
 import type { Db } from "./db.ts";
 import {
   applyPoll,
+  type CategoryCount,
   createPoll,
-  dealClicks,
   duePolls,
   getPoll,
   type PollOption,
   type PollRow,
+  pollCategoryClicks,
   pollMessages,
   pollProposedSince,
   recordPollMessage,
@@ -58,11 +59,12 @@ const AUDIENCE_NAME: Record<PollAudience, string> = { groups: "grupos", x: "X" }
 /** Whose clicks pick the options: the audience's own links. */
 const AUDIENCE_CHANNELS: Record<PollAudience, string[]> = { groups: ["telegram", "whatsapp"], x: ["x"] };
 
-/** Fewer clicks than this in a week: look at 4 weeks, then at every channel. */
-const MIN_CLICKS = 20;
+/** Fewer clicks than this on products with a category in a week: look at 4 weeks, then at every channel. */
+export const MIN_CLICKS = 20;
+const TOP_OPTIONS = 3;
 
 /** What the winner does, in the admin's words: exactly what nudgeTopics / planXPost do, no more. */
-function effect(cfg: Config, audience: PollAudience, name: string): string {
+export function effect(cfg: Config, audience: PollAudience, name: string): string {
   const days = cfg.polls.winnerDays;
   if (audience === "groups") return `por ${days} dias, cada busca inclui um tema de ${name}`;
   if (cfg.x.mode !== "thread") return `nada muda no X: só o X_MODE=thread escolhe quais ofertas vão pra lá (hoje vão todas as aprovadas)`;
@@ -75,14 +77,14 @@ export interface CategoryScore {
   posts: number;
 }
 
-/** Clicks and deals per category (every category, in CATEGORIES order); titles that fit none are left out. */
-export function rankCategories(rows: { title: string; clicks: number }[]): CategoryScore[] {
+/** Clicks and deals per category (every category, in CATEGORIES order); what fits none is left out. */
+export function rankCategories(rows: Omit<CategoryCount, "marketplace">[]): CategoryScore[] {
   const scores = new Map(CATEGORIES.map((c) => [c.slug, { slug: c.slug, clicks: 0, posts: 0 }]));
   for (const r of rows) {
-    const s = scores.get(categoryOf(r.title)?.slug ?? "");
+    const s = scores.get(r.slug);
     if (!s) continue;
     s.clicks += Number(r.clicks);
-    s.posts += 1;
+    s.posts += Number(r.posts);
   }
   return [...scores.values()];
 }
@@ -92,7 +94,7 @@ export function rankCategories(rows: { title: string; clicks: number }[]): Categ
  * showed up least among the rest: a fresh option, so the poll can change the feed
  * instead of only confirming it.
  */
-export function pickOptions(scores: CategoryScore[], count = 4): PollOption[] {
+export function pickOptions(scores: CategoryScore[], count = TOP_OPTIONS + 1): PollOption[] {
   const order = new Map(CATEGORIES.map((c, i) => [c.slug, i]));
   const byIndex = (a: CategoryScore, b: CategoryScore) => order.get(a.slug)! - order.get(b.slug)!;
   const top = [...scores].sort((a, b) => b.clicks - a.clicks || b.posts - a.posts || byIndex(a, b)).slice(0, count - 1);
@@ -103,12 +105,42 @@ export function pickOptions(scores: CategoryScore[], count = 4): PollOption[] {
   });
 }
 
+export interface PollRanking {
+  /** Whose clicks and how far back: what the thresholds settled on. */
+  channels: string[];
+  days: number;
+  /** True when the audience alone had too few clicks and every channel was counted. */
+  everyChannel: boolean;
+  /** Clicks on products with a category, and on the ones without (those can't be an option). */
+  clicks: number;
+  uncategorized: number;
+  scores: CategoryScore[];
+  /** The same, split by store: context for the admin, never an option. */
+  rows: CategoryCount[];
+  /** The last one is the fresh option, the others are the most clicked. */
+  options: PollOption[];
+}
+
+/** What the next poll of `audience` would propose and why: the poll and /admin both read it here. */
+export async function pollRanking(db: Db, audience: PollAudience): Promise<PollRanking> {
+  const tries = [
+    { channels: AUDIENCE_CHANNELS[audience], days: 7, everyChannel: false },
+    { channels: AUDIENCE_CHANNELS[audience], days: 28, everyChannel: false },
+    { channels: ["telegram", "whatsapp", "x", "web"], days: 28, everyChannel: true },
+  ];
+  for (const [i, from] of tries.entries()) {
+    const rows = await pollCategoryClicks(db, from.channels, from.days);
+    const scores = rankCategories(rows);
+    const clicks = scores.reduce((n, s) => n + s.clicks, 0);
+    if (clicks < MIN_CLICKS && i < tries.length - 1) continue;
+    const uncategorized = rows.reduce((n, r) => n + Number(r.clicks), 0) - clicks;
+    return { ...from, clicks, uncategorized, scores, rows, options: pickOptions(scores) };
+  }
+  throw new Error("unreachable: the last try always returns");
+}
+
 export async function pollOptions(db: Db, audience: PollAudience): Promise<PollOption[]> {
-  const total = (rows: { clicks: number }[]) => rows.reduce((n, r) => n + Number(r.clicks), 0);
-  let rows = await dealClicks(db, AUDIENCE_CHANNELS[audience], 7);
-  if (total(rows) < MIN_CLICKS) rows = await dealClicks(db, AUDIENCE_CHANNELS[audience], 28);
-  if (total(rows) < MIN_CLICKS) rows = await dealClicks(db, ["telegram", "whatsapp", "x", "web"], 28);
-  return pickOptions(rankCategories(rows));
+  return (await pollRanking(db, audience)).options;
 }
 
 type PollChannel = ChannelAdapter & { poll: PollAbility };
