@@ -5,23 +5,27 @@ import { approvePost, autoApproveOk, flagEndedDeals } from "./publish.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { pendingKeyboard, previewHtml, retryKeyboard, SEARCH_AGAIN, sendPreview, statusHeader, updatePreview } from "./preview.ts";
-import { decideImage, type ImageTools } from "./images.ts";
+import { decideImage, type ImageReport, type ImageTools } from "./images.ts";
 import { sendMlBatch } from "./mlbatch.ts";
 import { fetchAmazonCandidates } from "./providers/amazon.ts";
 import { fetchAmazonScrapedCandidates } from "./providers/amazon-scrape.ts";
 import { fetchShopeeCandidates, shopeeAffiliateLink } from "./providers/shopee.ts";
-import { limitedCategory, nudgeTopics, productFamily, productKind, qualityProblem, topicsForRun } from "./quality.ts";
+import { type LimitedCategory, limitedCategory, nudgeTopics, productFamily, productKind, qualityProblem, topicsForRun } from "./quality.ts";
 import { ADMIN_CAPTION_MINUTES, NEEDS_ADMIN, nicheFit, reviewCaption, writeReviewedCaption } from "./review.ts";
 import {
   activePollWinner,
+  type CollectRunEnd,
   createPost,
   dbNow,
   expireStalePending,
   failStuckPublishing,
+  finishCollectRun,
   generatedImagesToday,
   getPost,
   paidImageSpendThisMonth,
+  recordImageRun,
   recordImageUsage,
+  startCollectRun,
   pendingTemplatePosts,
   lowestSeenPrices,
   recentCaptions,
@@ -86,6 +90,8 @@ export function pickCandidates(
     kindCounts?: Map<string, number>;
     /** More "at most N per group" rules (search term, theme...). An empty group isn't limited. */
     limits?: { of: (c: Candidate) => string | undefined; max: number; counts?: Map<string, number> }[];
+    /** A store that yields to the others: at most `max` of it, more only when they can't fill `limit`. */
+    secondary?: { marketplace: Marketplace; max: number };
   },
 ): Candidate[] {
   const seen = new Set<string>();
@@ -113,13 +119,28 @@ export function pickCandidates(
     return true;
   };
   const out: Candidate[] = [];
-  while (out.length < opts.limit && [...queues.values()].some((q) => q.length)) {
-    for (const q of queues.values()) {
-      let next = q.shift();
-      while (next && !fits(next)) next = q.shift();
-      if (next && out.length < opts.limit) out.push(next);
+  /** Takes from these stores in turns until `out` has `target` items or they run out. */
+  const fill = (stores: Candidate[][], target: number) => {
+    while (out.length < target && stores.some((q) => q.length)) {
+      for (const q of stores) {
+        if (out.length >= target) return;
+        let next = q.shift();
+        while (next && !fits(next)) next = q.shift();
+        if (next) out.push(next);
+      }
     }
+  };
+  const last = opts.secondary && queues.get(opts.secondary.marketplace);
+  if (!last) {
+    fill([...queues.values()], opts.limit);
+    return out;
   }
+  const first = [...queues.values()].filter((q) => q !== last);
+  const share = Math.min(opts.secondary!.max, opts.limit);
+  fill(first, opts.limit - share);
+  fill([last], Math.min(opts.limit, out.length + share));
+  fill(first, opts.limit);
+  fill([last], opts.limit);
   return out;
 }
 
@@ -168,6 +189,35 @@ export interface CollectResult {
   errors: string[];
 }
 
+/** Nothing worked: the GitHub run fails and /admin shows the search as failed. */
+export function collectFailed(result: CollectResult): boolean {
+  return result.errors.length > 0 && result.previews === 0 && result.found === 0;
+}
+
+/** What /admin keeps about a run besides its result. */
+interface RunNotes {
+  sources: CollectRunEnd["sources"];
+  skipped: Record<string, number>;
+  /** Problems that only reach the log: they don't stop the run or bother the admin in Telegram. */
+  warnings: string[];
+  pollWinner?: string;
+}
+
+/**
+ * The summary's problem lines. Without the dashboard, or when nothing worked, every error is written
+ * out: there'd be nowhere else to read it, or it needs the admin now.
+ */
+function problemLines(cfg: Config, result: CollectResult, actions: string[], warnings: number): string[] {
+  const all = !cfg.admin || collectFailed(result);
+  const shown = all ? result.errors : actions;
+  const hidden = all ? 0 : result.errors.length - actions.length + warnings;
+  return [
+    ...shown.map((e) => `⚠️ ${escapeHtml(e)}`),
+    ...(hidden ? [`⚠️ ${hidden} ${hidden === 1 ? "aviso técnico" : "avisos técnicos"}: <a href="${cfg.publicBaseUrl}/admin/saude">ver no painel</a>`] : []),
+  ];
+}
+
+/** A search run, saved in collect_runs (dry runs aren't). Saving never stops the search. */
 export async function runCollect(
   cfg: Config,
   db: Db,
@@ -176,7 +226,43 @@ export async function runCollect(
 ): Promise<CollectResult> {
   const log = deps.log ?? console.log;
   const result: CollectResult = { found: 0, previews: 0, autoApproved: 0, expired: 0, ended: 0, healed: 0, errors: [] };
+  const notes: RunNotes = { sources: [], skipped: {}, warnings: [] };
   const timer = createTimer();
+  const notSaved = (error: unknown) => void log(`collect_runs: ${errorMessage(error)}`);
+  const runId = opts.dryRun ? undefined : await startCollectRun(db).catch(notSaved);
+  let thrown: string | undefined;
+  try {
+    await collectDeals(cfg, db, deps, opts, result, notes, timer);
+    return result;
+  } catch (error) {
+    thrown = errorMessage(error);
+    throw error;
+  } finally {
+    if (runId) {
+      const errors = [...(thrown ? [thrown] : []), ...result.errors, ...notes.warnings];
+      await finishCollectRun(db, runId, {
+        ...result,
+        status: thrown !== undefined || collectFailed(result) ? "failed" : errors.length ? "warnings" : "ok",
+        pollWinner: notes.pollWinner,
+        sources: notes.sources,
+        skipped: notes.skipped,
+        steps: timer.steps(),
+        errors,
+      }).catch(notSaved);
+    }
+  }
+}
+
+async function collectDeals(
+  cfg: Config,
+  db: Db,
+  deps: CollectDeps,
+  opts: { dryRun?: boolean },
+  result: CollectResult,
+  notes: RunNotes,
+  timer: ReturnType<typeof createTimer>,
+): Promise<void> {
+  const log = deps.log ?? console.log;
 
   const housekept = timer.start("housekeeping");
   if (!opts.dryRun) {
@@ -189,19 +275,26 @@ export async function runCollect(
     }
     result.healed = await healTemplateCaptions(cfg, db, log).catch((error) => {
       log(`Retrying template texts failed: ${errorMessage(error)}`);
+      notes.warnings.push(`Refazer textos provisórios: ${errorMessage(error)}`);
       return 0;
     });
     try {
       result.ended = await flagEndedDeals(cfg, db, log);
     } catch (error) {
       log(`Checking published deals failed: ${errorMessage(error)}`);
+      notes.warnings.push(`Conferir ofertas publicadas: ${errorMessage(error)}`);
     }
   }
 
+  // What the admin has to act on; the other errors are counted in the summary and listed on /admin/saude.
+  const actions: string[] = [];
   // A channel that can't send right now is fixed, or told to the admin, before the posts need it.
   for (const ch of opts.dryRun ? [] : CHANNELS) {
     const problem = ch.mode(cfg) === "auto" ? await ch.healthCheck?.(cfg, log) : undefined;
-    if (problem) result.errors.push(problem);
+    if (problem) {
+      result.errors.push(problem);
+      actions.push(problem);
+    }
   }
   housekept();
 
@@ -211,6 +304,7 @@ export async function runCollect(
   const { topics, topicsPerRun } = cfg.selection;
   // The category the groups voted for (src/polls.ts), once the admin applied it: one topic of it per run.
   const voted = opts.dryRun ? undefined : await activePollWinner(db, "groups").catch(() => undefined);
+  notes.pollWinner = voted;
   if (voted) log(`Groups' poll winner: ${voted} (one topic of it per store this run)`);
   const amazonTopics = nudgeTopics(topicsForRun(topics, topicsPerRun, Date.now(), 0), topics, voted, Date.now(), 0);
   const shopeeTopics = nudgeTopics(topicsForRun(topics, topicsPerRun, Date.now(), 1), topics, voted, Date.now(), 1);
@@ -233,10 +327,12 @@ export async function runCollect(
     try {
       const found = await timer.run(name, fetchFn);
       log(`${name}: ${found.length} offers`);
+      notes.sources.push({ name, found: found.length, ms: timer.of(name) });
       candidates.push(...found);
     } catch (error) {
       result.errors.push(`${name}: ${errorMessage(error)}`);
       log(`${name} failed: ${errorMessage(error)}`);
+      notes.sources.push({ name, found: 0, ms: timer.of(name), error: errorMessage(error) });
     }
   }
   result.found = candidates.length;
@@ -274,6 +370,7 @@ export async function runCollect(
     kindOf: (c: Candidate) => productKind(c.title),
     maxPerKind: cfg.selection.maxSameKindPerDay,
     kindCounts,
+    secondary: { marketplace: "shopee" as const, max: cfg.selection.shopeeMaxPerRun },
   };
   // At most 3 from one search term per run, so one term (e.g. a coffee search) can't fill the batch.
   const perTopic = { of: (c: Candidate) => c.topic, max: 3 };
@@ -286,12 +383,17 @@ export async function runCollect(
     counts: familyCounts,
   };
   // Toys/collectibles and books: only a little of each a day.
-  const perDayCategory = (category: "toys" | "books", max: number) => ({
+  const perDayCategory = (category: LimitedCategory, max: number) => ({
     of: (c: Candidate) => (limitedCategory(c) === category ? category : undefined),
     max,
     counts: categoryCounts,
   });
-  const categoryLimits = [perDayCategory("toys", cfg.selection.maxToysPerDay), perDayCategory("books", cfg.selection.maxBooksPerDay)];
+  const categoryLimits = [
+    perDayCategory("toys", cfg.selection.maxToysPerDay),
+    perDayCategory("books", cfg.selection.maxBooksPerDay),
+    perDayCategory("decor", cfg.selection.maxDecorPerDay),
+    perDayCategory("appliances", cfg.selection.maxAppliancesPerDay),
+  ];
   let picks = pickCandidates(candidates, { ...base, limit, limits: [perTopic, perRunKind, perDayFamily, ...categoryLimits] });
   // An AI looks at a shortlist: off-theme items go, and at most 2 per theme (mug + coffee maker + kettle = one theme).
   const shortlist = pickCandidates(candidates, { ...base, limit: Math.max(limit * 3, 30) });
@@ -311,6 +413,7 @@ export async function runCollect(
   const blocked = candidates.filter((c) => isBlocked(c.title, cfg.selection.blockedWords)).length;
   const fakes = candidates.filter(fake).length;
   const weakCount = candidates.filter(weak).length;
+  notes.skipped = { blocked, fake: fakes, weak: weakCount, photo: 0 };
   log(
     `Picked ${picks.length} of ${candidates.length}` +
       (blocked ? ` (${blocked} skipped by BLOCKED_WORDS)` : "") +
@@ -331,6 +434,8 @@ export async function runCollect(
     review: (...args: Parameters<typeof reviewCaption>) => timer.run("reviews", () => reviewCaption(...args)),
   };
   for (const c of picks) {
+    let photoReport: ImageReport | undefined;
+    let postId: number | undefined;
     try {
       const ref = randomCode(10);
       const image = await timer.run("photos", () =>
@@ -343,6 +448,7 @@ export async function runCollect(
             paidThisMonth: () => paidImageSpendThisMonth(db),
             record: (model, costUsd) => recordImageUsage(db, model, costUsd),
             tools: deps.imageTools,
+            report: (r) => void (photoReport = r),
             log,
           },
           { dryRun: opts.dryRun },
@@ -350,6 +456,7 @@ export async function runCollect(
       );
       if (image.kind === "unusable") {
         log(`Skipped ${c.externalId}: ${image.note}`);
+        notes.skipped.photo!++;
         continue;
       }
       const reviewed = await writeReviewedCaption(cfg.ai, c, { ...SEARCH_CAPTION, recent }, timedAi);
@@ -388,6 +495,7 @@ export async function runCollect(
         aiModel: caption.model,
         promptVersion: caption.promptVersion,
       });
+      postId = post.id;
       let shown: PostRow;
       try {
         shown = await timer.run("previews", () => sendPreview(cfg, db, post, image));
@@ -402,6 +510,11 @@ export async function runCollect(
     } catch (error) {
       result.errors.push(`${c.marketplace} ${c.externalId}: ${errorMessage(error)}`);
       log(`Failed to prepare ${c.externalId}: ${errorMessage(error)}`);
+    } finally {
+      // Saved last, to know which post the photo became (none when the product was skipped).
+      if (photoReport) {
+        await recordImageRun(db, { ...photoReport, source: "collect", postId, title: c.title }).catch((e) => log(`image_runs: ${errorMessage(e)}`));
+      }
     }
   }
 
@@ -433,13 +546,10 @@ export async function runCollect(
           (result.autoApproved ? ` · ${result.autoApproved} aprovada(s) automaticamente` : "") +
           "\nAs aprovadas saem espalhadas até a próxima busca.",
       ...needsAdmin.map((l) => escapeHtml(l)),
-      ...result.errors.map((e) => `⚠️ ${escapeHtml(e)}`),
-      `⏱️ ${duration(timer.total())} · lojas ${duration(timer.of(...sources.map(([name]) => name)))}` +
-        ` · IA ${duration(timer.of("niche", "photos", "captions", "reviews"))} · prévias ${duration(timer.of("previews"))}`,
+      ...problemLines(cfg, result, actions, notes.warnings.length),
     ]
       .filter(Boolean)
       .join("\n");
     await sendText(cfg.telegram.botToken, cfg.telegram.adminChatId, msg, SEARCH_AGAIN).catch(() => {});
   }
-  return result;
 }

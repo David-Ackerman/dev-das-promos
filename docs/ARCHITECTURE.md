@@ -82,7 +82,7 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | | `heal.yml` | Rewrites captions that fell back to a template when the Worker ran out of time | `src/jobs/heal.ts` |
 | | `image.yml` | New AI photo for a preview (🖼️ button), or the photo check for a link the admin sent | `src/jobs/image.ts` → `src/images.ts` |
 | | `deploy.yml` | Tests, backup, migrations, Worker deploy, Worker settings, Telegram webhook | see [Deploying](#3-deploying) |
-| | `backup.yml` | Daily `pg_dump`, kept 90 days as an artifact | — |
+| | `backup.yml` | Daily `pg_dump`, encrypted (`BACKUP_PASSPHRASE`), kept 90 days as an artifact | — |
 | | `restore.yml` | By hand: puts a `db-backup-N` artifact back, only into an empty database | — |
 | | `ai-check.yml` | Tries an AI task with the production keys, side by side with changed settings (manual) | `src/jobs/ai-check.ts` |
 | | `video.yml` | 10 s vertical video of a deal for Reels / TikTok / Shorts, sent to the admin | `src/jobs/video.ts` → `src/video.ts` |
@@ -131,7 +131,7 @@ A push to `main` runs `deploy.yml`. Each step stops the deploy if it fails.
 flowchart LR
   push["git push main"] --> test["ci.yml<br/>typecheck + tests<br/>(real Postgres)"]
   test --> env["Load every repo<br/>Variable/Secret<br/>(gh-export-env.ts)"]
-  env --> backup["pg_dump backup<br/>(artifact, 30 days)"]
+  env --> backup["pg_dump backup, encrypted<br/>(artifact, 30 days)"]
   backup --> migrate["Apply new<br/>migrations<br/>(additive only)"]
   migrate --> wrangler["wrangler deploy<br/>Worker + crons + assets"]
   wrangler --> secrets["Upload Worker settings<br/>(worker-secrets.ts)"]
@@ -231,7 +231,7 @@ preview; `🔁 Tentar de novo` re-sends only to the channels that failed.
 
 ### 4.3 Clicks
 
-Every channel and group gets its own short code, so `/stats` can compare them.
+Every channel and group gets its own short code, so the dashboard can compare them.
 
 ```mermaid
 sequenceDiagram
@@ -454,12 +454,58 @@ erDiagram
     int post_id FK
     jsonb attempts "every model tried"
   }
+  admin_login_attempts {
+    text address_hash PK "salted hash of the IPv4 / IPv6 /64"
+    int attempts "in the current 15 minutes"
+    timestamptz window_start
+  }
+  collect_runs {
+    int id PK
+    timestamptz started_at
+    timestamptz finished_at
+    text status "running | ok | warnings | failed"
+    int found
+    int previews
+    jsonb sources "per store: found, ms, error"
+    jsonb skipped "blocked, fake, weak, photo"
+    jsonb errors "cleaned by safeError"
+  }
+  image_runs {
+    bigint id PK
+    timestamptz at
+    text source "collect | job"
+    int post_id FK "null when the product got no post"
+    text outcome "store | ai | branded | kept | skipped | error"
+    text problem "white | text | forced"
+    text fallback "failed | daily_limit | budget | no_model"
+    jsonb attempts "every image model tried"
+  }
   ml_suggestions {
     text external_id PK
     date day PK "one batch a day"
     text title
   }
 ```
+
+**What `/admin` counts:** a click is a person's when it wasn't saved as a robot, or
+when it was but its user-agent isn't a robot for today's `BOT_UA` (`src/util.ts`):
+clicks from before the dashboard existed had X's and Telegram's in-app browsers saved as robots.
+Nothing is updated, so the Top 10 keeps the saved flag
+for those older clicks. "Zero clicks" = deals posted in the period, over 24 h ago,
+never clicked by a person. People = distinct IP hashes. The AI channel = `web` links
+with target `ai`. Costs are only what `x_usage` and `image_usage` record, in US dollars.
+
+**Poll options and categories:** `pollRanking` (`src/polls.ts`) is what both the poll and
+`/admin/enquetes` use. Titles are categorized inside Postgres with the words of
+`CATEGORIES` (`categoriesOfTitles` and friends in `src/repo.ts`), because a busy period
+wouldn't fit the Worker's CPU; a test checks it answers like `categoryOf`. The 20-click
+minimum counts only products with a category, and clicks are counted like `/admin`
+(`BOT_UA` recount), unlike the Top 10. Stores are context, never an option.
+
+**Health records:** each search run writes `collect_runs` (a row stuck in `running` for
+25 minutes shows as interrupted) and each photo decision writes `image_runs`, including
+products that were skipped. Error texts go through `safeError` first. Saving either never
+stops the work. Nothing before this release was recorded.
 
 **Data safety:** migrations are append-only and never roll back; `DROP`,
 `TRUNCATE` and `DELETE` are rejected by a test. Every deploy and every night
@@ -472,7 +518,7 @@ always integer cents.
 
 | Route | Purpose |
 |---|---|
-| `GET /`, `/ofertas` | Public page with the live deals of the last 7 days. `?src=x\|ig\|tt\|yt\|tg\|wa\|share\|google` (bio and share links) gives each source its own "web" links and visit count (`site_views`) |
+| `GET /`, `/ofertas` | Public page with the live deals of the last 7 days. `?src=x\|ig\|tt\|yt\|tg\|wa\|share\|google` (bio and share links) gives each source its own "web" links and visit count (`site_views`); links to our other pages keep it (`withSource`) |
 | `GET /go/:code` | Tracked redirect to the affiliate link (`HEAD` doesn't count as a click) |
 | `GET /wa/:code` | Opens WhatsApp with the post written |
 | `GET /x/:code` | Page to copy the X post or open it in the X app (share mode) |
@@ -480,13 +526,15 @@ always integer cents.
 | `GET /img/:id.jpg` | A post's own photo (AI scene, or a photo the admin sent), streamed from Telegram's file storage (the bot token never leaves the Worker). `:id-plain.jpg` = the picture without the price; `:id-admin.jpg` = the admin's photo, also under a scene made from it (the image job's input, "↩️ Minha foto") |
 | `POST /telegram/webhook` | Bot updates: messages, buttons, channel posts (`/id`) and group joins/leaves (`chat_member`, for per-link join stats); checked with `TELEGRAM_WEBHOOK_SECRET` |
 | `GET /oferta/:id-:slug` | One deal's own page: photo, price, status (live / maybe changed / ended), 90-day price history chart from `price_snapshots`, Product + Breadcrumb JSON-LD (an `Offer` only while live), join CTA, similar products (live deals sharing the most title keywords, then same store). Wrong slugs 301 to the current one. Accepts `?src=` like `/`. Breadcrumb and top link go to its category |
-| `GET /categoria/:slug` | One category (`ssd`, `perifericos`, `monitores`, `games`, `audio`, `setup`, `hardware`, `gadgets`, `colecionaveis`, `leitura`): its live deals as cards, the other deals of the last 90 days as links to their price history (one per product), hand-written title and intro, CollectionPage + Breadcrumb JSON-LD. A deal's category comes from its title (`categoryOf` in `src/categories.ts`: whole-word rules, the word that comes first in the title wins), no column and no AI. Empty = `noindex`. Unknown slugs 404, other casing 301s. Accepts `?src=` like `/` |
+| `GET /categoria/:slug` | One category (`ssd`, `perifericos`, `monitores`, `games`, `audio`, `setup`, `hardware`, `gadgets`, `colecionaveis`, `leitura`, `casa`, `eletrodomesticos`): its live deals as cards, the other deals of the last 90 days as links to their price history (one per product), hand-written title and intro, CollectionPage + Breadcrumb JSON-LD. A deal's category comes from its title (`categoryOf` in `src/categories.ts`: whole-word rules, the word that comes first in the title wins), no column and no AI. Empty = `noindex`. Unknown slugs 404, other casing 301s. Accepts `?src=` like `/` |
 | `GET /sitemap.xml` | Home, the categories with a deal in the last 180 days, deal pages of the last 180 days |
 | `GET /feed.xml` (`/rss.xml`) | RSS of the last 14 days (links carry `?src=rss`) |
 | `GET /llms.txt` | Markdown summary for AI assistants: what the site is, the MCP/API endpoints, the live deals |
-| `POST /mcp` | MCP server (Streamable HTTP, stateless, JSON replies, no login): `search_deals`, `latest_deals`, `get_deal`, `community_links`. Buy links are "web" links with target `ai` (`/stats` → `web ai`). `src/mcp.ts` |
+| `POST /mcp` | MCP server (Streamable HTTP, stateless, JSON replies, no login): `search_deals`, `latest_deals`, `get_deal`, `community_links`. Buy links are "web" links with target `ai` (the AI channel on the dashboard). `src/mcp.ts` |
 | `GET /api/ofertas`, `/api/ofertas/:id`, `/openapi.json` | Same search as JSON (`q`, `preco_max`, `loja`, `limite`) for ChatGPT GPT actions and other agents; CORS open |
 | `GET /privacidade` | Privacy notice (needed to publish a GPT with actions) |
+| `GET /admin`, `/admin/ofertas`, `/admin/canais`, `/admin/categorias`, `/admin/enquetes`, `/admin/saude` | The admin's dashboard (`src/admin/`): overview, deals, channels and sources, categories and stores, polls (next options, votes, winners), health (last search, failed posts, photo fallbacks). `?periodo=hoje\|7\|30\|90\|custom&de=&ate=` in Brasília days. 404 unless `ADMIN_USER` + `ADMIN_PASSWORD` are set; never cached, indexed or framed |
+| `GET /admin/login`, `POST /admin/login`, `POST /admin/logout` | Signed cookie for 7 days (`Path=/admin`, HttpOnly, SameSite=Lax); forms only from the same origin; 5 tries per address every 15 minutes (`admin_login_attempts`) |
 | `GET /<INDEXNOW_KEY>.txt` | IndexNow key file. With `INDEXNOW_KEY` set, every published deal page is pinged to IndexNow (Bing, which feeds ChatGPT search; Yandex…) from `finishPublishing` |
 | `GET /robots.txt`, `/health` | Search engines and AI crawlers (named explicitly, same rules), sitemap link; deploy smoke test |
 | `/banner*.webp`, `/og.jpg` | Static assets from `public/` |
@@ -496,12 +544,11 @@ always integer cents.
 | Command / button | Effect |
 |---|---|
 | `/pendentes`, `/fila` | Previews waiting; posts waiting for their slot |
-| `/stats [dias]` | Clicks per channel, group and site source (`web x`…), site visits per source, store, best hours, top products, X spend, clicks per prompt version, AI models (success rate and speed per task) |
 | `/buscar` | Search now (starts `collect.yml`) |
 | `/resumo` | Weekly Top 10 preview |
 | `/enquete`, `/enquete x` | The groups' (or X's) weekly poll preview now; ✅ sends it, ✅ on its result applies the winner |
 | 🎬 / `/video id` | Short vertical video of a published deal (Reels / TikTok / Shorts) + caption, built in Actions (`src/video.ts`) |
-| `/link nome` | Named invite link in each group; joins through it show in `/stats` (retention after 7 days) |
+| `/link nome` | Named invite link in each group; joins through it show on the dashboard (retention after 7 days) |
 | `/id` | Chat id (for setting up groups); also answered in channels (`channel_post`) |
 | 🖼️ / ↩️ | New AI photo for a preview (starts `image.yml`); back to the store photo |
 | Link in the private chat | Preview from a link of any store (Shopee via its API, AliExpress, KaBuM!…); asks for price/name in one reply when the page is blocked. A photo sent with the link (as its caption) or with the reply becomes the post's picture |
@@ -539,14 +586,16 @@ Every chat-model call goes through `runTask` (`src/ai/tasks.ts`). Defaults below
 | File | Responsibility |
 |---|---|
 | `src/collect.ts` | Search run: ranking, cooldowns, fake-discount filter, auto-approve, healing |
+| `src/collect.ts` (store mix) | `pickCandidates` takes Amazon and others first: Shopee gets `SHOPEE_MAX_PER_RUN` slots a search, more only to fill a short batch. Daily caps per kind of product: `MAX_TOYS/BOOKS/DECOR/APPLIANCES_PER_DAY` |
 | `src/review.ts` | Second AI: reviews each call line (rewrite once with the reason, then the admin is asked; after 1 h the Worker's 5-minute cron sends it with name and price only, `releaseUncaptioned`), and checks the shortlist against `NICHE` (off-theme out, at most 2 per theme) |
 | `src/quality.ts` | Which topics a run searches (a rotating few of `COLLECT_TOPICS`), quality rules (price floor, brand-name audio, Shopee rating/sales) and the "same kind" per-day limit |
 | `src/publish.ts` | Approve / queue / publish, price check gate, ended deals. Sends by looping over the channels, never by name |
 | `src/channels/*` | One adapter per channel (table above): mode, targets, text, sending, budget, banner, Top 10, health check. `index.ts` lists them in sending order |
 | `src/bot.ts` | Telegram commands and buttons, links sent by the admin |
 | `src/http.ts` | Worker routes and cron dispatch |
+| `src/admin/*` | `/admin` dashboard: `routes.ts` (login, headers), `auth.ts`, `period.ts`, one file per tab (`overview.ts`, `deals.ts`, `channels.ts`, `categories.ts`, `polls.ts`, `health.ts`), server-drawn SVG (`charts.ts`), inlined CSS and script (`assets.ts`). No library |
 | `src/ai/client.ts` | The only code that calls chat models: fallback across providers, busy retries, timeouts, reading replies |
-| `src/ai/track.ts` | Measures every AI call: a log line per attempt, a row per call in `ai_calls` (read by `/stats`) |
+| `src/ai/track.ts` | Measures every AI call: a log line per attempt, a row per call in `ai_calls` (read by `/admin/saude`) |
 | `src/ai/tasks.ts` | The AI tasks (table below): default parameters, `runTask` |
 | `src/ai/prompts/*` | One prompt per file, each with a version saved in `posts.prompt_version` |
 | `src/ai/overrides.ts` | `AI_TASKS`: models and parameters per task without code |

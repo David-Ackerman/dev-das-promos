@@ -2,7 +2,7 @@ import { isBlocked, pickCandidates } from "./collect.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { fetchMercadoLivreBestSellers } from "./providers/mercadolivre.ts";
-import { limitedCategory, productKind, qualityProblem } from "./quality.ts";
+import { type LimitedCategory, limitedCategory, productKind, qualityProblem } from "./quality.ts";
 import { mlBatchSentToday, recentMlSuggestions, recordMlSuggestions } from "./repo.ts";
 import { sendText } from "./telegram.ts";
 import type { Candidate } from "./types.ts";
@@ -34,7 +34,7 @@ export async function sendMlBatch(
   if (!ml || (!opts.dryRun && (await mlBatchSentToday(db)))) return 0;
   const seen = opts.dryRun ? new Set<string>() : await recentMlSuggestions(db);
   const found = await (opts.fetchBestSellers ?? fetchMercadoLivreBestSellers)(ml, seen, log);
-  const category = (name: "toys" | "books", max: number) => ({ of: (c: Candidate) => (limitedCategory(c) === name ? name : undefined), max });
+  const category = (name: LimitedCategory, max: number) => ({ of: (c: Candidate) => (limitedCategory(c) === name ? name : undefined), max });
   const picks = pickCandidates(found, {
     limit: ml.picks,
     // Best sellers often carry no "de/por": the discount only orders them.
@@ -46,6 +46,8 @@ export async function sendMlBatch(
       { of: (c) => c.topic, max: Math.ceil(ml.picks / Math.max(1, ml.categories.length)) },
       category("toys", cfg.selection.maxToysPerDay),
       category("books", cfg.selection.maxBooksPerDay),
+      category("decor", cfg.selection.maxDecorPerDay),
+      category("appliances", cfg.selection.maxAppliancesPerDay),
     ],
   });
   log(`Mercado Livre: ${picks.length} of ${found.length} best sellers for the admin`);

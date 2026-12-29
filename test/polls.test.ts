@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { handleUpdate } from "../src/bot.ts";
 import { planXPost } from "../src/channels/x.ts";
+import { categoryOf } from "../src/categories.ts";
 import { parsePollAt } from "../src/config.ts";
 import { closePoll, pickOptions, pollDue, pollTick, proposePoll, rankCategories, sendPoll, tally } from "../src/polls.ts";
 import { oauthHeader } from "../src/publishers/x.ts";
@@ -19,6 +20,10 @@ const X_KEYS = { X_MODE: "thread", X_API_KEY: "a", X_API_SECRET: "b", X_ACCESS_T
 /** Wednesday 19:37 in Brasília: when the hourly cron meets POLL_GROUPS_AT=WED 19. */
 const WED_19 = new Date("2026-12-16T22:37:00Z");
 
+/** What Postgres answers for these deals: one row per category. */
+const categoryRows = (deals: { title: string; clicks: number }[]) =>
+  deals.map((d) => ({ slug: categoryOf(d.title)?.slug ?? "", marketplace: "shopee", clicks: d.clicks, posts: 1 }));
+
 /** The poll tables in memory, plus the clicks and X spending the code reads. */
 function pollDb(opts: { clicks?: { title: string; clicks: number }[]; xSpentToday?: number; stuck?: number[] } = {}) {
   type Poll = Record<string, any>;
@@ -28,7 +33,7 @@ function pollDb(opts: { clicks?: { title: string; clicks: number }[]; xSpentToda
   const db = {
     async query(sql: string, p: any[] = []) {
       const s = sql.replace(/\s+/g, " ").trim();
-      if (s.startsWith("SELECT pr.title, count(c.id)")) return opts.clicks ?? [];
+      if (s.startsWith("WITH recent AS")) return categoryRows(opts.clicks ?? []);
       if (s.startsWith("UPDATE polls SET status = 'expired'")) {
         for (const x of polls) if (x.audience === p[0] && x.status === "pending") x.status = "expired";
         return [];
@@ -134,7 +139,7 @@ describe("weekly polls: settings", () => {
 
 describe("weekly polls: options and result", () => {
   it("offers the 3 most clicked categories plus the one that showed up least", () => {
-    const scores = rankCategories(CLICKS);
+    const scores = rankCategories(categoryRows(CLICKS));
     assert.deepEqual(scores.find((s) => s.slug === "ssd"), { slug: "ssd", clicks: 65, posts: 2 });
     assert.equal(scores.reduce((n, s) => n + s.clicks, 0), 133, "a perfume fits no category and is left out");
     assert.deepEqual(pickOptions(scores).map((o) => o.label), ["💾 SSD e armazenamento", "🖥️ Monitores", "🖱️ Periféricos", "🔧 Hardware de PC"]);

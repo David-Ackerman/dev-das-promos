@@ -398,19 +398,10 @@ export function parseSubmissions(text: string, max = 5): Submission[] {
     .filter((s): s is Submission => Boolean(s));
 }
 
-export const SUBMIT_HELP = `Para criar um post a partir de um link, me mande:
-<code>link [preço] [preço antigo]</code>
-e, se quiser, o texto do post nas linhas de baixo.
-
+export const SUBMIT_HELP = `<b>Link</b>: <code>link [preço] [preço antigo]</code>, com o seu texto embaixo se quiser.
 Ex.: <code>https://amzn.to/abc 129,90 199,90</code>
-Até 5 links de uma vez, um por linha. Aceito links de qualquer loja: Amazon, Mercado Livre, Shopee,
-AliExpress, KaBuM!, Magalu… Normalmente eu leio nome, foto e preço sozinho; se a loja bloquear a
-leitura, eu pergunto e você responde com o preço e o nome.
-📷 Para usar a sua foto no post, mande o link (ou a resposta) como legenda de uma foto. Também dá
-pra trocar a foto depois: responda à prévia com uma foto.
-Links da Amazon sem a sua tag e links de produto da Shopee sem rastreio de afiliado ganham o seu link de afiliado automaticamente.
-
-Para postar um cupom de desconto: <code>/cupom</code> (eu explico o formato).`;
+Até 5 de uma vez, um por linha. Se a loja bloquear a leitura, eu pergunto o preço e o nome.
+📷 Foto sua: mande o link como legenda dela, ou responda à prévia com a foto.`;
 
 export type BuildResult =
   | { ok: true; candidate: Candidate; caption?: string; via?: "shopee-api" | "aliexpress-api" }

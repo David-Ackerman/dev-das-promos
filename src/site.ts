@@ -9,7 +9,7 @@ import { brl, escapeHtml, truncate } from "./util.ts";
 /**
  * Public pages, server-rendered, no scripts:
  *  - GET / and /ofertas: what was published in the last days, each with its own
- *    /go link (channel "web") so /stats counts the clicks;
+ *    /go link (channel "web") so the dashboard counts the clicks;
  *  - GET /oferta/:id-:slug: one deal with its price history and Product
  *    structured data, the page search engines and AI assistants link to;
  *  - GET /categoria/:slug: the live deals of one category (src/categories.ts)
@@ -37,6 +37,16 @@ export function siteSource(param: string | null, referer: string | null): string
   const src = param?.trim().toLowerCase();
   if (src) return (SITE_SOURCES as readonly string[]).includes(src) ? src : "other";
   return referer && /(^|\.)google\./.test(safeHost(referer)) ? "google" : "";
+}
+
+/**
+ * Keeps a visit's source on the links to our other pages, so someone from /?src=ig is still "ig" on the
+ * deal they open (no cookie). `source` comes from siteSource: allow-listed, safe inside an attribute.
+ * Canonical, share and /go links are absolute or carry their own tracking, so they stay as they are.
+ */
+export function withSource(html: string, source: string): string {
+  if (!source) return html;
+  return html.replace(/<a ([^>]*?)href="(\/|\/ofertas|\/privacidade|\/oferta\/[^"?#]+|\/categoria\/[^"?#]+)"/g, `<a $1href="$2?src=${source}"`);
 }
 
 function safeHost(url: string): string {

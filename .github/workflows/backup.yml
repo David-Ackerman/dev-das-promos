@@ -1,7 +1,9 @@
 name: Backup database
 
-# Daily pg_dump of the Neon database, kept 90 days as a workflow artifact
-# (Actions > this workflow > a run > Artifacts). Restore with:
+# Daily pg_dump of the Neon database, encrypted with the BACKUP_PASSPHRASE secret and
+# kept 90 days as a workflow artifact (Actions > this workflow > a run > Artifacts).
+# Restore with the Restore database workflow, or by hand:
+#   gpg -o backup.dump -d backup.dump.gpg
 #   pg_restore --no-owner --no-acl -d "<DATABASE_URL>" backup.dump
 on:
   schedule:
@@ -19,13 +21,22 @@ jobs:
       - name: Dump
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
           docker run --rm -e PGURL="$DATABASE_URL" postgres:18-alpine \
             sh -c 'pg_dump "$PGURL" --format=custom --no-owner --no-acl' > backup.dump
           test -s backup.dump
-          ls -lh backup.dump
+          # The repo is public, so anyone signed in can download artifacts: only the encrypted file is uploaded.
+          if [ "${#PASSPHRASE}" -lt 20 ]; then
+            echo "::error::Set the BACKUP_PASSPHRASE secret (20+ characters). Nothing was uploaded."; exit 1
+          fi
+          printf '%s' "$PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 -o backup.dump.gpg backup.dump
+          rm backup.dump
+          ls -lh backup.dump.gpg
       - uses: actions/upload-artifact@v4
         with:
           name: db-backup-${{ github.run_number }}
-          path: backup.dump
+          path: backup.dump.gpg
+          if-no-files-found: error
           retention-days: 90

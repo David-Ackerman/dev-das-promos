@@ -16,6 +16,8 @@ export type XMode = "share" | "off" | "link" | "no-link" | "thread";
 
 export interface Config {
   databaseUrl: string;
+  /** /admin dashboard login (ADMIN_USER, ADMIN_PASSWORD); off unless both are set. */
+  admin?: { user: string; password: string; secret: string };
   /** Public URL of the Cloudflare Worker, e.g. https://das-promos.you.workers.dev */
   publicBaseUrl: string;
   telegram: {
@@ -86,6 +88,11 @@ export interface Config {
     /** Toys/collectibles and books/manga a day. */
     maxToysPerDay: number;
     maxBooksPerDay: number;
+    /** Home decoration and appliances a day (MAX_DECOR_PER_DAY, MAX_APPLIANCES_PER_DAY). */
+    maxDecorPerDay: number;
+    maxAppliancesPerDay: number;
+    /** Shopee offers per search while other stores have enough; it gets more only to fill a short batch (SHOPEE_MAX_PER_RUN). */
+    shopeeMaxPerRun: number;
     /** Price floor, audio brands/price, Shopee rating and sales (see quality.ts). */
     quality: QualityRules;
     /** Broad topics; each run searches `topicsPerRun` of them per store (COLLECT_TOPICS, TOPICS_PER_RUN). */
@@ -251,6 +258,8 @@ function req(env: Env, name: string): string {
   return v;
 }
 
+export const MIN_ADMIN_PASSWORD = 12;
+
 const DEFAULT_KEYWORDS = "fone bluetooth,air fryer,smartwatch,cafeteira,mouse gamer";
 
 export function loadConfig(env: Env): Config {
@@ -303,6 +312,9 @@ export function loadConfig(env: Env): Config {
       maxSameKindPerRun: Math.max(1, int(env.MAX_SAME_KIND_PER_RUN, 1)),
       maxToysPerDay: Math.max(0, int(env.MAX_TOYS_PER_DAY, 1)),
       maxBooksPerDay: Math.max(0, int(env.MAX_BOOKS_PER_DAY, 1)),
+      maxDecorPerDay: Math.max(0, int(env.MAX_DECOR_PER_DAY, 3)),
+      maxAppliancesPerDay: Math.max(0, int(env.MAX_APPLIANCES_PER_DAY, 2)),
+      shopeeMaxPerRun: Math.max(0, int(env.SHOPEE_MAX_PER_RUN, 2)),
       quality: {
         minPriceCents: Math.round(Math.max(0, num(env.MIN_PRICE, 25)) * 100),
         audioMinCents: Math.round(Math.max(0, num(env.AUDIO_MIN_PRICE, 250)) * 100),
@@ -346,6 +358,13 @@ export function loadConfig(env: Env): Config {
     },
   };
 
+  // Never throws: a bad admin setting must not take the bot and the site down with it.
+  const adminUser = env.ADMIN_USER?.trim();
+  const adminPassword = env.ADMIN_PASSWORD?.trim() ?? "";
+  if (adminUser && adminPassword.length >= MIN_ADMIN_PASSWORD && config.telegram.webhookSecret) {
+    config.admin = { user: adminUser, password: adminPassword, secret: config.telegram.webhookSecret };
+  }
+
   if (env.AMAZON_CLIENT_ID && env.AMAZON_CLIENT_SECRET) {
     config.amazon = {
       clientId: env.AMAZON_CLIENT_ID.trim(),
@@ -378,7 +397,7 @@ export function loadConfig(env: Env): Config {
       appId: env.ML_APP_ID.trim(),
       clientSecret: env.ML_CLIENT_SECRET.trim(),
       picks: Math.min(20, Math.max(1, int(env.ML_DAILY_PICKS, 6))),
-      categories: list(env.ML_CATEGORIES || "MLB1648,MLB1144,MLB1000,MLB1051"),
+      categories: list(env.ML_CATEGORIES || "MLB1648,MLB1144,MLB1000,MLB1051,MLB1574,MLB5726"),
     };
   }
 

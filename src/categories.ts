@@ -127,6 +127,35 @@ export const CATEGORIES: Category[] = [
     intro: "Kindle, livros de programação e fantasia, mangás e HQs em promoção, com o preço conferido no histórico antes de postar.",
     words: ["kindle", "livro", "livros", "manga", "mangas", "hq", "graphic novel", "box de livros", "e reader", "ereader"],
   },
+  {
+    slug: "casa",
+    emoji: "🪴",
+    name: "Casa e decoração",
+    title: "Ofertas de casa e decoração",
+    intro: "Decoração de sala, quadros, vasos, suportes para plantas, luminárias e organização da casa em promoção, com o preço conferido no histórico antes de postar.",
+    words: [
+      "decoracao", "decorativo", "decorativa", "quadro decorativo", "vaso", "vasos", "cachepot", "suporte para plantas", "suporte para planta",
+      "suporte de planta", "suporte de plantas", "planta artificial", "jardineira", "tapete", "almofada", "cortina", "espelho", "abajur",
+      "luminaria de chao", "prateleira", "estante", "painel para tv", "mesa de centro", "mesa lateral", "aparador", "sofa", "poltrona",
+      "puff", "rack para sala", "rack para tv", "papel de parede", "relogio de parede", "difusor de aromas", "vela aromatica", "velas aromaticas", "manta para sofa",
+    ],
+  },
+  {
+    slug: "eletrodomesticos",
+    emoji: "🧺",
+    name: "Eletrodomésticos",
+    title: "Ofertas de eletrodomésticos",
+    intro: "Máquina de lavar, geladeira, fogão, air fryer, cafeteira, aspirador e outros eletrodomésticos em promoção, com o preço conferido no histórico antes de postar.",
+    words: [
+      "maquina de lavar", "lavadora", "lava e seca", "secadora", "lava loucas", "lava louca", "geladeira", "refrigerador", "freezer",
+      "frigobar", "fogao", "cooktop", "forno", "micro ondas", "microondas", "air fryer", "airfryer", "fritadeira", "cafeteira",
+      "liquidificador", "batedeira", "processador de alimentos", "aspirador", "robo aspirador", "aspirador robo", "ventilador",
+      "ar condicionado", "climatizador", "umidificador", "purificador", "ferro de passar", "panela eletrica", "panela de pressao eletrica",
+      "sanduicheira", "chaleira eletrica", "adega climatizada", "depurador", "coifa",
+    ],
+    // PC fans and car accessories aren't home appliances.
+    unless: ["cooler", "gabinete", "rgb", "automotivo"],
+  },
 ];
 
 const BY_SLUG = new Map(CATEGORIES.map((c) => [c.slug, c]));
@@ -181,6 +210,19 @@ const BY_FIRST_WORD = (() => {
   });
   return index;
 })();
+
+/**
+ * The same phrases for Postgres (repo.ts categorizes whole periods there), as JSON: each folded, with
+ * a space at both ends so it only matches whole words.
+ */
+export const CATEGORY_PHRASES = JSON.stringify(
+  [...BY_FIRST_WORD.values()].flat().map((p) => ({
+    phrase: ` ${p.tokens.join(" ")} `,
+    slug: CATEGORIES[p.order]!.slug,
+    ord: p.order,
+    veto: p.veto,
+  })),
+);
 
 /** The one category a product title belongs to, or undefined. */
 export function categoryOf(title: string): Category | undefined {

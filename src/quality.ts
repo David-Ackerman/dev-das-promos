@@ -106,7 +106,8 @@ export function isAudio(title: string): boolean {
 }
 
 /** Categories the channel only wants a little of (MAX_TOYS_PER_DAY, MAX_BOOKS_PER_DAY). */
-export type LimitedCategory = "toys" | "books";
+export type LimitedCategory = "toys" | "books" | "decor" | "appliances";
+const BY_PAGE_CATEGORY: Record<string, LimitedCategory> = { casa: "decor", eletrodomesticos: "appliances" };
 
 const BOOK_WORDS = ["livro", "livros", "manga", "mangas", "hq", "graphic novel", "box de livros"];
 const TOY_WORDS = [
@@ -121,7 +122,8 @@ export function limitedCategory(c: { title: string; marketplace: string; externa
   if (c.marketplace === "amazon" && /^\d{9}[\dX]$/i.test(c.externalId)) return "books";
   if (hasAnyWord(c.title.replace(/manga (longa|curta)/gi, ""), BOOK_WORDS) || hasAnyWord(c.topic ?? "", BOOK_WORDS)) return "books";
   if ((hasAnyWord(c.title, TOY_WORDS) || hasAnyWord(c.topic ?? "", TOY_WORDS)) && !hasAnyWord(c.title, VIDEOGAME_WORDS)) return "toys";
-  return undefined;
+  // Home goods go by the site's categories: the title's, else the searched topic's.
+  return BY_PAGE_CATEGORY[(categoryOf(c.title) ?? categoryOf(c.topic ?? ""))?.slug ?? ""];
 }
 
 export interface QualityRules {
@@ -168,6 +170,11 @@ export const DEFAULT_TOPICS = [
   "kindle", "livros de programação", "livros de fantasia", "mangá", "cartas pokémon", "lego", "action figure",
   // everyday tech
   "smartwatch", "power bank", "carregador anker", "echo dot alexa", "tablet", "notebook", "kit chaves de precisão",
+  // home decoration (MAX_DECOR_PER_DAY a day)
+  "decoração para sala", "quadro decorativo", "suporte para plantas", "vaso decorativo", "luminária de chão", "tapete para sala",
+  "prateleira decorativa", "almofada decorativa",
+  // appliances (MAX_APPLIANCES_PER_DAY a day)
+  "máquina de lavar", "lava e seca", "geladeira", "air fryer", "micro-ondas", "cafeteira", "robô aspirador", "ventilador",
 ];
 
 /**

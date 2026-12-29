@@ -91,8 +91,33 @@ export async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * Who isn't a person clicking. Link-preview robots of Telegram, WhatsApp and X either say "bot" or start
+ * with the app's name; their in-app browsers only mention it later in a normal browser user-agent, and
+ * those are people ("CUBOT" is a phone brand). The admin dashboard also runs this in Postgres to recount
+ * old clicks, so use only syntax both understand (no \b, no named groups).
+ */
+export const BOT_UA =
+  /(?<!cu)bot|crawl|spider|slurp|preview|^whatsapp|^telegram|^twitter|facebookexternalhit|discord|slack|skype|headless|curl|wget|python|axios|node-fetch/i;
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * An error text fit to keep in the database (and so in its backups): no bot token, key or database
+ * password, and short.
+ */
+export function safeError(text: string): string {
+  return truncate(
+    text
+      .replace(/\d{6,}:[A-Za-z0-9_-]{30,}/g, "[token]")
+      .replace(/\b(bearer|basic)\s+[\w.~+/=-]{16,}/gi, "$1 [token]")
+      .replace(/(\w+:\/\/)[^\s/@]+:[^\s/@]+@/g, "$1[credentials]@")
+      .replace(/\b((?:api[_-]?key|apikey|key|token|secret|password)["']?\s*[=:]\s*["']?)[\w.~+/=-]{16,}/gi, "$1[secret]")
+      .replace(/\b(AIza[\w-]{30,}|gsk_\w{20,}|sk-[\w-]{20,}|github_pat_\w{20,}|gh[pousr]_\w{20,})/g, "[secret]"),
+    300,
+  );
 }
 
 export function sleep(ms: number): Promise<void> {

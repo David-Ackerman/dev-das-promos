@@ -29,11 +29,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BACKUP: ${{ inputs.backup }}
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
           id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$BACKUP&per_page=1" --jq '.artifacts[0] | select(.expired == false) | .id')
           if [ -z "$id" ]; then echo "::error::No unexpired artifact named $BACKUP"; exit 1; fi
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > backup.zip
-          unzip -o backup.zip backup.dump
+          unzip -o backup.zip
+          # A pre-deploy-backup-* artifact holds the same kind of dump under another name.
+          [ -f pre-deploy.dump.gpg ] && mv pre-deploy.dump.gpg backup.dump.gpg
+          [ -f pre-deploy.dump ] && mv pre-deploy.dump backup.dump
+          # Backups made before encryption are plain .dump files.
+          if [ -f backup.dump.gpg ]; then
+            printf '%s' "$PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 -o backup.dump -d backup.dump.gpg
+          fi
           test -s backup.dump
           ls -lh backup.dump
 

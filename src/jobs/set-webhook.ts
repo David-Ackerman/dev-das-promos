@@ -15,14 +15,13 @@ await tg(token, "setWebhook", {
   url: `${base}/telegram/webhook`,
   secret_token: secret,
   // channel_post: so "/id" works inside channels too.
-  // chat_member: joins/leaves in the groups (the bot must be an admin there), for /stats per invite link.
+  // chat_member: joins/leaves in the groups (the bot must be an admin there), for the dashboard's joins per invite link.
   allowed_updates: ["message", "callback_query", "chat_member", "channel_post"],
   drop_pending_updates: false,
 });
 await tg(token, "setMyCommands", {
   commands: [
     { command: "pendentes", description: "Prévias esperando aprovação" },
-    { command: "stats", description: "Cliques e o que mais funciona" },
     { command: "fila", description: "Posts aprovados esperando o horário" },
     { command: "resumo", description: "Top 10 da semana para os grupos" },
     { command: "link", description: "Criar link de convite com nome (ex.: /link ig-bio)" },

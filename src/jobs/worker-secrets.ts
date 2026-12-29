@@ -3,10 +3,13 @@
 // scheduled job; the Worker only needs Shopee's keys to re-check prices before
 // publishing (Amazon's stay out).
 import { writeFileSync } from "node:fs";
+import { MIN_ADMIN_PASSWORD } from "../config.ts";
 
 const WORKER_KEYS = [
   "DATABASE_URL",
   "PUBLIC_BASE_URL",
+  "ADMIN_USER",
+  "ADMIN_PASSWORD",
   "INDEXNOW_KEY",
   "CAMPAIGN_TAG",
   "CAMPAIGN_HASHTAG",
@@ -53,6 +56,7 @@ const WORKER_KEYS = [
   "IMAGE_MODEL",
   "IMAGE_CHECK_MODEL",
   "IMAGE_DAILY_LIMIT",
+  "IMAGE_PAID_MONTHLY_USD",
   "CEREBRAS_API_KEY",
   "NICHE",
   "OPENROUTER_API_KEY",
@@ -85,6 +89,11 @@ for (const key of WORKER_KEYS) {
 }
 for (const key of ["DATABASE_URL", "PUBLIC_BASE_URL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID", "TELEGRAM_WEBHOOK_SECRET"]) {
   if (!secrets[key]) throw new Error(`${key} is required for the Worker`);
+}
+if (secrets.ADMIN_USER || secrets.ADMIN_PASSWORD) {
+  if (!secrets.ADMIN_USER || (secrets.ADMIN_PASSWORD ?? "").trim().length < MIN_ADMIN_PASSWORD) {
+    console.log(`::warning::/admin stays off: set both ADMIN_USER and ADMIN_PASSWORD (at least ${MIN_ADMIN_PASSWORD} characters).`);
+  }
 }
 writeFileSync(out, JSON.stringify(secrets));
 console.log(`Worker settings: ${Object.keys(secrets).join(", ")}`);

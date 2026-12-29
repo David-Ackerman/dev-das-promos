@@ -37,6 +37,8 @@ jobs:
         run: node src/jobs/gh-export-env.ts
         env:
           VARS_JSON: ${{ toJSON(vars) }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          ADMIN_USER: ${{ secrets.ADMIN_USER }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           ALIEXPRESS_APP_SECRET: ${{ secrets.ALIEXPRESS_APP_SECRET }}
           AMAZON_CLIENT_ID: ${{ secrets.AMAZON_CLIENT_ID }}
@@ -65,14 +67,24 @@ jobs:
           ZAPI_TOKEN: ${{ secrets.ZAPI_TOKEN }}
 
       - name: Back up the database before migrating
+        env:
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
           docker run --rm -e PGURL="$DATABASE_URL" postgres:18-alpine \
             sh -c 'pg_dump "$PGURL" --format=custom --no-owner --no-acl' > pre-deploy.dump
-          ls -lh pre-deploy.dump
+          # The repo is public, so anyone signed in can download artifacts: only the encrypted file is uploaded.
+          if [ "${#PASSPHRASE}" -lt 20 ]; then
+            echo "::error::Set the BACKUP_PASSPHRASE secret (20+ characters). Nothing was uploaded."; exit 1
+          fi
+          printf '%s' "$PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 -o pre-deploy.dump.gpg pre-deploy.dump
+          rm pre-deploy.dump
+          ls -lh pre-deploy.dump.gpg
       - uses: actions/upload-artifact@v4
         with:
           name: pre-deploy-backup-${{ github.sha }}
-          path: pre-deploy.dump
+          path: pre-deploy.dump.gpg
+          if-no-files-found: error
           retention-days: 30
 
       - name: Migrate database
