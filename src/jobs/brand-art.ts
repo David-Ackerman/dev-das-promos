@@ -10,17 +10,17 @@ import { escapeHtml, truncate } from "../util.ts";
 const SIZE = 1080;
 const MARGIN = 48;
 // The colours of public/banner.webp. The logo has this navy around it, so the top of the picture must be NAVY.
-const NAVY = "#00173d";
-const CYAN = "#19d3f5";
-const ORANGE = "#ffa31a";
+export const NAVY = "#00173d";
+export const CYAN = "#19d3f5";
+export const ORANGE = "#ffa31a";
 const SLOGAN = "Bug no preço. Commit no carrinho.";
 
 const asset = (name: string) => fileURLToPath(new URL(`./assets/${name}`, import.meta.url));
-const LOGO = asset("logo.png");
+export const LOGO = asset("logo.png");
 /** Bundled: which fonts the machine has doesn't matter. */
 const FONTS = { ExtraBold: asset("Poppins-ExtraBold.ttf"), SemiBold: asset("Poppins-SemiBold.ttf") };
 
-interface Box {
+export interface Box {
   left: number;
   top: number;
   width: number;
@@ -33,16 +33,16 @@ const AREA = {
 } satisfies Record<string, Box>;
 const PANEL: Box = { left: MARGIN, top: 826, width: SIZE - 2 * MARGIN, height: 168 };
 
-/** `struck` is added after `value`, crossed out. */
-async function text(value: string, px: number, color: string, weight: keyof typeof FONTS, struck = "") {
+/** `struck` is added after `value`, crossed out. With `width`, long texts break into centred lines. */
+export async function text(value: string, px: number, color: string, weight: keyof typeof FONTS, struck = "", width?: number) {
   const markup = `<span foreground="${color}">${escapeHtml(value)}${struck && `<s>${escapeHtml(struck)}</s>`}</span>`;
-  const { data, info } = await sharp({ text: { text: markup, font: `Poppins ${weight} ${px}`, fontfile: FONTS[weight], rgba: true, dpi: 72 } })
+  const { data, info } = await sharp({ text: { text: markup, font: `Poppins ${weight} ${px}`, fontfile: FONTS[weight], rgba: true, dpi: 72, ...(width ? { width, align: "centre" as const, wrap: "word" as const } : {}) } })
     .png()
     .toBuffer({ resolveWithObject: true });
   return { input: data, width: info.width, height: info.height };
 }
 
-const rect = (b: Box, rx: number, attrs: string) => `<rect x="${b.left}" y="${b.top}" width="${b.width}" height="${b.height}" rx="${rx}" ${attrs}/>`;
+export const rect = (b: Box, rx: number, attrs: string) => `<rect x="${b.left}" y="${b.top}" width="${b.width}" height="${b.height}" rx="${rx}" ${attrs}/>`;
 
 function backdrop(area: Box, extra: string): Buffer {
   const cy = area.top + area.height / 2;
@@ -60,7 +60,7 @@ function backdrop(area: Box, extra: string): Buffer {
 }
 
 /** "De R$ 1.899" (or "Por") and the price under it. */
-async function priceTexts(offer: Offer, small: number, big: number) {
+export async function priceTexts(offer: Offer, small: number, big: number) {
   const discounted = Boolean(offer.originalPriceCents && offer.discountPct > 0);
   const before = discounted
     ? await text("De ", small, "#b9c9e6", "SemiBold", brlPost(offer.originalPriceCents!))
@@ -69,7 +69,7 @@ async function priceTexts(offer: Offer, small: number, big: number) {
 }
 
 /** "na Amazon", smaller when a long price leaves less than it needs. */
-async function storeText(offer: Offer, px: number, room: number) {
+export async function storeText(offer: Offer, px: number, room: number) {
   const name = inStore(truncate(storeName(offer.marketplace), 18));
   const store = await text(name, px, "#ffffff", "SemiBold");
   return store.width > room ? text(name, Math.floor((px * room) / store.width), "#ffffff", "SemiBold") : store;

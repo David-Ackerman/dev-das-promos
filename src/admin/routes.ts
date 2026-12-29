@@ -1,26 +1,35 @@
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
-import { countLoginAttempt, resetLoginAttempts } from "../repo.ts";
+import type { InstagramStatus } from "../instagram-token.ts";
+import { countLoginAttempt, readSettings, resetLoginAttempts } from "../repo.ts";
+import { formatStamp } from "../schedule.ts";
+import { applySettings } from "../settings.ts";
 import { randomCode } from "../util.ts";
+import { type Ctx, runAction } from "./actions.ts";
+import { adjustView } from "./adjust.ts";
 import { addressKey, type Admin, ATTEMPT_WINDOW_MINUTES, createSession, credentialsMatch, hasSession, isSameOrigin, MAX_ATTEMPTS, sessionCookie } from "./auth.ts";
 import { categoriesView } from "./categories.ts";
 import { channelsView } from "./channels.ts";
+import { createView } from "./create.ts";
 import { healthView } from "./health.ts";
 import { pollsView } from "./polls.ts";
 import { dealsView } from "./deals.ts";
-import { dashboardPage, errorPage, loginPage, TABS, type TabPath } from "./layout.ts";
+import { centralPage, errorPage, loginPage, reportPage, type ReportPath, REPORTS, type TabPath, TABS, type TopBar } from "./layout.ts";
 import { overview } from "./overview.ts";
 import { parsePeriod, type Period, periodQuery } from "./period.ts";
+import { todayView } from "./today.ts";
 
 /**
- * The admin's dashboard (Worker-safe):
- *   GET  /admin, /admin/ofertas, /admin/canais, /admin/categorias, /admin/enquetes, /admin/saude
+ * The admin's central (Worker-safe):
+ *   GET  /admin (today: queue, networks, stores), /admin/criar, /admin/ajustes
+ *   GET  /admin/resultados, /admin/ofertas, /admin/canais, /admin/categorias, /admin/enquetes, /admin/saude
  *        ?periodo=hoje|7|30|90|custom&de=&ate=
+ *   POST /admin/acao, /admin/criar, /admin/ajustes   (actions.ts; back to the page with a message)
  *   GET  /admin/login, POST /admin/login, POST /admin/logout
  * 404 unless ADMIN_USER and ADMIN_PASSWORD are set. Never cached, indexed or framed.
  */
-const VIEWS: Record<TabPath, (cfg: Config, db: Db, p: Period) => Promise<string>> = {
-  "/admin": overview,
+const VIEWS: Record<ReportPath, (cfg: Config, db: Db, p: Period) => Promise<string>> = {
+  "/admin/resultados": overview,
   "/admin/ofertas": (_cfg, db, p) => dealsView(db, p),
   "/admin/canais": channelsView,
   "/admin/categorias": (_cfg, db, p) => categoriesView(db, p),
@@ -29,6 +38,22 @@ const VIEWS: Record<TabPath, (cfg: Config, db: Db, p: Period) => Promise<string>
 };
 
 const MAX_FORM_BYTES = 4096;
+/** Twenty long affiliate links, percent-encoded. */
+const MAX_ACTION_BYTES = 32_768;
+const ACTIONS = ["/admin/acao", "/admin/criar", "/admin/ajustes"];
+
+/** What a button did, shown once on the next page. Only text: the page escapes it. */
+const FLASH = "das_flash";
+const flashCookie = (url: URL, message: string) =>
+  [`${FLASH}=${encodeURIComponent(message.slice(0, 700))}`, "Path=/admin", "HttpOnly", "SameSite=Lax", `Max-Age=${message ? 60 : 0}`, ...(url.protocol === "https:" ? ["Secure"] : [])].join("; ");
+function readFlash(request: Request): string {
+  const raw = request.headers.get("cookie")?.match(new RegExp(`(?:^|;\\s*)${FLASH}=([^;]*)`))?.[1];
+  try {
+    return raw ? decodeURIComponent(raw) : "";
+  } catch {
+    return "";
+  }
+}
 
 function secureHeaders(nonce: string): Record<string, string> {
   return {
@@ -37,7 +62,7 @@ function secureHeaders(nonce: string): Record<string, string> {
       "default-src 'none'",
       `script-src 'nonce-${nonce}'`,
       `style-src 'nonce-${nonce}'`,
-      "img-src data:",
+      "img-src 'self' data: https:",
       "form-action 'self'",
       "frame-ancestors 'none'",
       "base-uri 'none'",
@@ -55,8 +80,8 @@ function responder(request: Request, nonce: string) {
   const headers = secureHeaders(nonce);
   return {
     nonce,
-    html: (body: string, status = 200) =>
-      new Response(request.method === "HEAD" ? null : body, { status, headers: { ...headers, "content-type": "text/html; charset=utf-8" } }),
+    html: (body: string, status = 200, cookie?: string) =>
+      new Response(request.method === "HEAD" ? null : body, { status, headers: { ...headers, "content-type": "text/html; charset=utf-8", ...(cookie ? { "set-cookie": cookie } : {}) } }),
     redirect: (location: string, cookie?: string) =>
       new Response(null, { status: 303, headers: { ...headers, location, ...(cookie ? { "set-cookie": cookie } : {}) } }),
     plain: (body: string, status: number) => new Response(body, { status, headers }),
@@ -66,21 +91,28 @@ function responder(request: Request, nonce: string) {
 /** Where to go after the login: only a dashboard page, rebuilt from known values so it can't point away. */
 export function safeNext(value: string | null): string {
   const [path, query] = (value ?? "").split("?");
-  const tab = TABS.find((t) => t.path === path);
-  if (!tab) return "/admin";
-  return query ? `${tab.path}${periodQuery(parsePeriod(new URLSearchParams(query)))}` : tab.path;
+  const report = REPORTS.find((t) => t.path === path);
+  if (!report) return TABS.find((t) => t.path === path)?.path ?? "/admin";
+  return query ? `${report.path}${periodQuery(parsePeriod(new URLSearchParams(query)))}` : report.path;
 }
 
-export async function handleAdmin(cfg: Config, db: Db, request: Request, url: URL, path: string): Promise<Response> {
+export async function handleAdmin(cfg: Config, db: Db, request: Request, url: URL, path: string, ctx: Ctx): Promise<Response> {
   const { admin } = cfg;
   if (!admin) return new Response("Not found", { status: 404 });
   const reply = responder(request, randomCode(22));
 
   try {
     if (request.method === "POST") {
-      if (path !== "/admin/login" && path !== "/admin/logout") return reply.plain("Method Not Allowed", 405);
+      if (path !== "/admin/login" && path !== "/admin/logout" && !ACTIONS.includes(path)) return reply.plain("Method Not Allowed", 405);
       if (!isSameOrigin(request, url)) return reply.plain("Forbidden", 403);
       if (path === "/admin/logout") return reply.redirect("/admin/login", sessionCookie(url, ""));
+      if (ACTIONS.includes(path)) {
+        if (!(await hasSession(admin, request.headers.get("cookie")))) return reply.redirect("/admin/login");
+        const form = await readForm(request, MAX_ACTION_BYTES);
+        if (!form) return reply.plain("Payload Too Large", 413);
+        const message = await runAction(applySettings(cfg, await readSettings(db)), db, path, form, ctx);
+        return reply.redirect(backTo(request, path), flashCookie(url, message));
+      }
       return await login(cfg, admin, db, request, url, reply);
     }
     if (request.method !== "GET" && request.method !== "HEAD") return reply.plain("Method Not Allowed", 405);
@@ -90,22 +122,57 @@ export async function handleAdmin(cfg: Config, db: Db, request: Request, url: UR
       const next = safeNext(url.searchParams.get("next"));
       return signedIn ? reply.redirect(next) : reply.html(loginPage(cfg, reply.nonce, next));
     }
+    const report = REPORTS.find((t) => t.path === path);
     const tab = TABS.find((t) => t.path === path);
-    if (!signedIn) return reply.redirect(`/admin/login?next=${encodeURIComponent(tab ? `${tab.path}${url.search}` : "/admin")}`);
-    if (!tab) return reply.plain("Not found", 404);
-    const period = parsePeriod(url.searchParams);
-    return reply.html(dashboardPage(cfg, tab.path, period, reply.nonce, await VIEWS[tab.path](cfg, db, period)));
+    if (!signedIn) return reply.redirect(`/admin/login?next=${encodeURIComponent(report ? `${report.path}${url.search}` : (tab?.path ?? "/admin"))}`);
+    if (!report && !tab) return reply.plain("Not found", 404);
+
+    const saved = await readSettings(db);
+    const now = applySettings(cfg, saved);
+    const status = (saved.instagram_status ?? {}) as InstagramStatus;
+    const beat = typeof saved.heartbeat === "string" ? Date.parse(saved.heartbeat) : NaN;
+    const flash = readFlash(request);
+    const bar: TopBar = {
+      paused: now.control.paused,
+      heartbeatAge: Number.isNaN(beat) ? undefined : (Date.now() - beat) / 1000,
+      now: formatStamp(new Date()),
+      flash,
+    };
+    const forget = flash ? flashCookie(url, "") : undefined;
+    if (report) {
+      const period = parsePeriod(url.searchParams);
+      return reply.html(reportPage(now, report.path, period, bar, reply.nonce, await VIEWS[report.path](now, db, period)), 200, forget);
+    }
+    const screen = tab!.path as Exclude<TabPath, ReportPath>;
+    const content = screen === "/admin" ? await todayView(now, db, status) : screen === "/admin/criar" ? createView(now) : adjustView(now, status);
+    return reply.html(centralPage(now, screen, bar, reply.nonce, content), 200, forget);
   } catch (error) {
     console.error("admin dashboard failed", error);
     return reply.html(errorPage(cfg, reply.nonce), 503);
   }
 }
 
-async function login(cfg: Config, admin: Admin, db: Db, request: Request, url: URL, reply: ReturnType<typeof responder>): Promise<Response> {
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_FORM_BYTES) return reply.plain("Payload Too Large", 413);
+/** Undefined when it's bigger than `max` bytes. */
+async function readForm(request: Request, max: number): Promise<URLSearchParams | undefined> {
+  if (Number(request.headers.get("content-length") ?? 0) > max) return undefined;
   const body = await request.text();
-  if (body.length > MAX_FORM_BYTES) return reply.plain("Payload Too Large", 413);
-  const form = new URLSearchParams(body);
+  return body.length > max ? undefined : new URLSearchParams(body);
+}
+
+/** The page whose button was pressed (the referrer is only a hint: safeNext rebuilds it). */
+function backTo(request: Request, path: string): string {
+  if (path !== "/admin/acao") return path;
+  try {
+    const from = new URL(request.headers.get("referer") ?? "");
+    return safeNext(`${from.pathname}${from.search}`);
+  } catch {
+    return "/admin";
+  }
+}
+
+async function login(cfg: Config, admin: Admin, db: Db, request: Request, url: URL, reply: ReturnType<typeof responder>): Promise<Response> {
+  const form = await readForm(request, MAX_FORM_BYTES);
+  if (!form) return reply.plain("Payload Too Large", 413);
   const next = safeNext(form.get("next"));
   const key = await addressKey(admin, request.headers.get("cf-connecting-ip") ?? "");
   // Counted before the password is looked at, so parallel guesses can't share one attempt.

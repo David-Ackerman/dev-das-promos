@@ -11,7 +11,7 @@ const MARKDOWN = { bold: (s: string) => `*${s}*`, italic: (s: string) => `_${s}_
 export const whatsapp: ChannelAdapter & { roundup: RoundupAbility; poll: PollAbility } = {
   key: "whatsapp",
   name: "WhatsApp",
-  mode: ({ whatsapp: { mode } }) => (mode === "share" ? "manual" : mode === "off" ? "off" : "auto"),
+  mode: ({ whatsapp: { mode }, control }) => (!control.whatsappOn ? "off" : mode === "share" ? "manual" : mode === "off" ? "off" : "auto"),
   targets: (cfg) => (cfg.whatsapp.mode === "share" ? [""] : cfg.whatsapp.groupIds),
   render: (cfg, post, link) => renderWhatsApp(renderInput(cfg, post, link)),
 

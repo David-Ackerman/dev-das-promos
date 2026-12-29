@@ -3,7 +3,8 @@ import { renderInput } from "../preview.ts";
 import { categoryOf } from "../categories.ts";
 import { postTweet, readTweetPoll, uploadProductImage } from "../publishers/x.ts";
 import { renderX } from "../render.ts";
-import { activePollWinner, recordXUsage, type XUsage, xUsage } from "../repo.ts";
+import { activePollWinner, minutesSinceXPost, recordXUsage, type XUsage, xUsage } from "../repo.ts";
+import { inHours } from "../schedule.ts";
 import type { PostRow } from "../types.ts";
 import { errorMessage, hasAnyWord, sleep } from "../util.ts";
 import type { ChannelAdapter, SendContext, Sent } from "./types.ts";
@@ -90,11 +91,15 @@ function tail(cfg: Config, link: string): string {
 export const x: ChannelAdapter = {
   key: "x",
   name: "X",
-  mode: (cfg) => (cfg.x.mode === "share" ? "manual" : cfg.x.mode !== "off" && cfg.x.credentials ? "auto" : "off"),
+  mode: (cfg) => (cfg.x.mode === "share" ? "manual" : cfg.x.mode !== "off" && cfg.x.credentials && cfg.control.x.on ? "auto" : "off"),
   targets: () => [""],
   render: (cfg, post, link) => renderX(renderInput(cfg, post, link), tail(cfg, link)),
 
   async canPublish({ cfg, db }, post) {
+    const { gapMinutes, startHour, endHour } = cfg.control.x;
+    if (!inHours(new Date(), { startHour, endHour })) return `fora do horário do X (${startHour}h às ${endHour}h)`;
+    const since = gapMinutes > 0 ? await minutesSinceXPost(db) : null;
+    if (since !== null && since < gapMinutes) return `intervalo de ${gapMinutes} min no X`;
     if (cfg.x.mode !== "thread") return true;
     const favored = await activePollWinner(db, "x").catch(() => undefined);
     const plan = planXPost(cfg, post, await xUsage(db), new Date(), favored);

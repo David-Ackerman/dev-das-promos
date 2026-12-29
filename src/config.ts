@@ -119,6 +119,43 @@ export interface Config {
   githubDispatch?: { token: string; repo: string; workflow: string; ref: string };
   /** Weekly polls (src/polls.ts): one for the groups (Telegram + WhatsApp), one for X, each on its own schedule. */
   polls: PollSettings;
+  /** What /admin/ajustes changes (src/settings.ts); these are the values until the admin saves others. */
+  control: Control;
+  instagram: InstagramConfig;
+}
+
+export interface Hours {
+  /** Brasília hours, e.g. 8 to 23 = from 08:00 until 22:59. */
+  startHour: number;
+  endHour: number;
+}
+
+export interface Control {
+  /** Nothing goes out by itself until the admin resumes; approved posts wait in the queue. */
+  paused: boolean;
+  /** Telegram posts in these hours arrive without a sound. */
+  quiet: Hours & { on: boolean };
+  /** The day's numbers, sent to the admin. */
+  summary: { on: boolean; hour: number };
+  /** Stores the search skips (SEARCH_STORES). */
+  storesOff: string[];
+  whatsappOn: boolean;
+  /** Automatic X posts (API modes): on/off, minutes between two, and the hours. */
+  x: Hours & { on: boolean; gapMinutes: number };
+}
+
+export type InstagramKind = "story" | "feed" | "reel" | "carousel";
+
+export interface InstagramConfig extends Hours {
+  /** There's a token (INSTAGRAM_ACCESS_TOKEN). The Worker only knows that there is one: the jobs post. */
+  ready: boolean;
+  /** Only in the GitHub jobs. */
+  token?: string;
+  on: boolean;
+  perDay: Record<Exclude<InstagramKind, "carousel">, number>;
+  /** The day's best deals in one post, once a day. */
+  carousel: boolean;
+  carouselHour: number;
 }
 
 export type PollAudience = "groups" | "x";
@@ -161,14 +198,16 @@ export interface ImageConfig {
    * "openrouter:<model>". Empty = no AI scenes (the branded background still applies).
    */
   model?: string;
-  /** Vision model that looks at the store photo (white background? lots of text?), any AI_MODEL-style entry. */
-  checkModel?: string;
+  /** Vision models that look at the store photo (white background? lots of text?), AI_MODEL-style, tried in order. */
+  checkModels: string[];
   /** At most this many AI images a day. */
   dailyLimit: number;
   /** Money a month for paid image models (Gemini, paid OpenRouter); 0 = never use them. */
   paidMonthlyUsd: number;
   paidCostUsd: number;
-  /** Workers AI (the free first choice). */
+  /** Workers AI (the free first choice), run by our own Worker (src/ai/images/route.ts): no API token to expire. */
+  worker?: { baseUrl: string; secret: string };
+  /** Workers AI through Cloudflare's API, tried when the Worker can't. */
   cloudflare?: { accountId: string; token: string };
   /** A separate billed Gemini key for images, so the text calls stay on the free tier. */
   geminiKey?: string;
@@ -219,8 +258,11 @@ export function loadAiConfig(env: Env): AiConfig {
 }
 
 /** Gemini's free tier reads images well; without a Gemini key, the first AI_MODEL entry is tried. */
-export function loadImageCheckModel(env: Env): string | undefined {
-  return env.IMAGE_CHECK_MODEL?.trim() || (env.GEMINI_API_KEY?.trim() ? "gemini:gemini-flash-latest" : list(env.AI_MODEL || env.OPENROUTER_MODEL)[0]);
+export function loadImageCheckModels(env: Env): string[] {
+  const chosen = list(env.IMAGE_CHECK_MODEL);
+  if (chosen.length) return chosen;
+  // The "latest" one alone was busy or silent for most photos of a search; the light one answers.
+  return env.GEMINI_API_KEY?.trim() ? ["gemini:gemini-3.5-flash-lite", "gemini:gemini-flash-latest"] : list(env.AI_MODEL || env.OPENROUTER_MODEL).slice(0, 1);
 }
 
 export function list(value: string | undefined): string[] {
@@ -339,10 +381,11 @@ export function loadConfig(env: Env): Config {
     indexNowKey: /^[A-Za-z0-9-]{8,128}$/.test(env.INDEXNOW_KEY?.trim() ?? "") ? env.INDEXNOW_KEY!.trim() : undefined,
     images: {
       model: env.IMAGE_MODEL?.trim() || undefined,
-      checkModel: loadImageCheckModel(env),
+      checkModels: loadImageCheckModels(env),
       dailyLimit: Math.max(0, int(env.IMAGE_DAILY_LIMIT, 20)),
       paidMonthlyUsd: Math.max(0, num(env.IMAGE_PAID_MONTHLY_USD, 5)),
       paidCostUsd: Math.max(0, num(env.IMAGE_PAID_COST_USD, 0.034)),
+      worker: env.TELEGRAM_WEBHOOK_SECRET?.trim() ? { baseUrl: req(env, "PUBLIC_BASE_URL").replace(/\/+$/, ""), secret: env.TELEGRAM_WEBHOOK_SECRET.trim() } : undefined,
       cloudflare: cloudflareAi(env),
       geminiKey: env.GEMINI_IMAGE_API_KEY?.trim() || env.GEMINI_API_KEY?.trim() || undefined,
     },
@@ -355,6 +398,24 @@ export function loadConfig(env: Env): Config {
       // X closes its polls by itself, at most 7 days after posting.
       x: { at: parsePollAt("POLL_X_AT", env.POLL_X_AT, "THU 12"), hours: Math.min(168, Math.max(1, int(env.POLL_X_HOURS, 24))) },
       winnerDays: Math.min(30, Math.max(1, int(env.POLL_WINNER_DAYS, 7))),
+    },
+    control: {
+      paused: false,
+      quiet: { on: false, startHour: 0, endHour: 7 },
+      summary: { on: true, hour: 22 },
+      storesOff: [],
+      whatsappOn: true,
+      x: { on: true, gapMinutes: 0, startHour: 0, endHour: 24 },
+    },
+    instagram: {
+      ready: Boolean(env.INSTAGRAM_ACCESS_TOKEN?.trim()) || env.INSTAGRAM_READY === "1",
+      token: env.INSTAGRAM_ACCESS_TOKEN?.trim() || undefined,
+      on: true,
+      perDay: { story: 8, feed: 2, reel: 1 },
+      carousel: true,
+      carouselHour: 19,
+      startHour: 8,
+      endHour: 23,
     },
   };
 

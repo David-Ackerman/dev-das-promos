@@ -458,7 +458,7 @@ describe("admin numbers", { skip: !hasDb && "no test database" }, () => {
     const cookie = `das_admin=${await createSession(cfg.admin!)}`;
     const handler = createHandler(() => ({ cfg, db }));
     const pages: Record<string, string[]> = {
-      "/admin": ["Cliques por dia", "Posts por dia", "Entradas e saídas por dia", "Custos por dia"],
+      "/admin/resultados": ["Cliques por dia", "Posts por dia", "Entradas e saídas por dia", "Custos por dia"],
       "/admin/ofertas": ["Ofertas mais clicadas", "R$ 129,90", "−35%", "SSD e armazenamento", "Publicadas com zero cliques"],
       "/admin/canais": ["Canal contra canal", "?src=ig", "?src=rss", "ig-bio"],
     };

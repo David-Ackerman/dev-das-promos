@@ -11,7 +11,7 @@
 import { resolveModel } from "../ai/client.ts";
 import { parseTaskOverrides, TASK_NAMES, type TaskName, type TaskOverride } from "../ai/overrides.ts";
 import { CAPTION, COUPON, NICHE, PHOTO_CHECK, REVIEW, runTask, type TaskResult } from "../ai/tasks.ts";
-import { type AiConfig, loadAiConfig, loadImageCheckModel } from "../config.ts";
+import { type AiConfig, loadAiConfig, loadImageCheckModels } from "../config.ts";
 import { downloadPhoto } from "../images.ts";
 import type { Candidate } from "../types.ts";
 import { sleep } from "../util.ts";
@@ -79,7 +79,7 @@ const setups: { name: string; ai: AiConfig; ok: number; total: number; ms: numbe
   ...(set ? [{ name: "changed", ai: changed(current, set), ok: 0, total: 0, ms: 0, byModel: new Map<string, number>() }] : []),
 ];
 
-const photoModel = loadImageCheckModel(process.env);
+const photoModels = loadImageCheckModels(process.env);
 const photoUrl = text("photo");
 const photo = task === "photo-check" && photoUrl ? await downloadPhoto(photoUrl) : undefined;
 if (task === "photo-check" && !photo) throw new Error("photo-check needs --photo <image URL> (JPEG, PNG or WebP)");
@@ -99,13 +99,13 @@ function question(i: number): { about: string; run: (ai: AiConfig) => Promise<Ta
   }
   if (task === "niche") return { about: `${PRODUCTS.length} products`, run: (ai) => runTask(ai, NICHE, PRODUCTS, opts) };
   if (task === "photo-check") {
-    return { about: photoUrl!, run: (ai) => runTask(ai, PHOTO_CHECK, { photo: photo!, title: text("title") ?? "Produto" }, { ...opts, models: photoModel ? [photoModel] : undefined }) };
+    return { about: photoUrl!, run: (ai) => runTask(ai, PHOTO_CHECK, { photo: photo!, title: text("title") ?? "Produto" }, { ...opts, models: photoModels.length ? photoModels : undefined }) };
   }
   return { about: product.title, run: (ai) => runTask(ai, CAPTION, { candidate: product }, opts) };
 }
 
 const show = (out: unknown) => JSON.stringify(out instanceof Map ? Object.fromEntries(out) : out);
-const models = (ai: AiConfig) => ai.tasks?.[task]?.models ?? (task === "photo-check" && photoModel ? [photoModel] : ai.models);
+const models = (ai: AiConfig) => ai.tasks?.[task]?.models ?? (task === "photo-check" && photoModels.length ? photoModels : ai.models);
 for (const s of setups) {
   console.log(`${s.name}: ${task} with ${models(s.ai).map((m) => `${m}${resolveModel(s.ai, m).apiKey ? "" : " [no key]"}`).join(", ") || "no models"} ${show(s.ai.tasks?.[task] ?? {})}`);
 }

@@ -66,7 +66,7 @@ describe("AI requests", () => {
   it("photo check", async () => {
     const photo = { bytes: new Uint8Array([1, 2, 3, 4]), mime: "image/jpeg" };
     const reply = '{"white_background": true, "too_much_text": false, "scene": "desk"}';
-    golden("ai-photo-check", await requests(reply, () => checkPhoto(cfg.ai, cfg.images.checkModel!, photo, product.title)));
+    golden("ai-photo-check", await requests(reply, () => checkPhoto(cfg.ai, cfg.images.checkModels.slice(-1), photo, product.title)));
   });
 });
 
@@ -83,13 +83,13 @@ describe("AI fallback rules per task", () => {
   it("the review asks every model once, never twice", async () => {
     assert.deepEqual(await tried(429, () => reviewCaption(cfg.ai, product, "x")), ["openai/gpt-oss-20b", "google/gemma:free"]);
   });
-  it("the photo check asks one model once, and throws when it fails", async () => {
+  it("the photo check asks each model once, and throws when all fail", async () => {
     const photo = { bytes: new Uint8Array([1]), mime: "image/jpeg" };
-    assert.deepEqual(await tried(503, () => checkPhoto(cfg.ai, "gemini:g", photo, "x")), ["g"]);
+    assert.deepEqual(await tried(503, () => checkPhoto(cfg.ai, ["gemini:g", "gemini:h"], photo, "x")), ["g", "h"]);
     const f = mockFetch([["chat/completions", () => new Response("{}", { status: 503 })]]);
     try {
-      await assert.rejects(checkPhoto(cfg.ai, "gemini:g", photo, "x"), /gemini:g: HTTP 503/);
-      await assert.rejects(checkPhoto(cfg.ai, "cerebras:c", photo, "x"), /no API key/);
+      await assert.rejects(checkPhoto(cfg.ai, ["gemini:g"], photo, "x"), /gemini:g: HTTP 503/);
+      await assert.rejects(checkPhoto(cfg.ai, ["cerebras:c"], photo, "x"), /no API key/);
     } finally {
       f.restore();
     }

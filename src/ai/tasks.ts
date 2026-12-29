@@ -160,7 +160,7 @@ export const NICHE: AiTask<Candidate[], Map<number, NicheVerdict>> = {
   },
 };
 
-/** One vision model, asked once: without an answer the photo's pixels decide (src/images.ts). */
+/** Each vision model asked once: without an answer the photo's pixels decide (src/images.ts). */
 export const PHOTO_CHECK: AiTask<{ photo: UploadedImage; title: string }, PhotoCheck> = {
   name: "photo-check",
   prompt: PHOTO_CHECK_PROMPT,
@@ -173,7 +173,7 @@ export const PHOTO_CHECK: AiTask<{ photo: UploadedImage; title: string }, PhotoC
     temperature: 0,
     maxTokens: 800,
     budgetMs: { worker: WORKER_MAX_MS, jobs: 45_000 },
-    perModelMs: { worker: WORKER_MAX_MS, jobs: 45_000 },
+    perModelMs: { worker: WORKER_MAX_MS, jobs: 20_000 },
     busyRetries: [],
   },
 };

@@ -5,7 +5,7 @@ import { isExpired } from "./coupon.ts";
 import { pingIndexNow } from "./seo.ts";
 import { dealUrl } from "./site.ts";
 import type { Db } from "./db.ts";
-import { pendingKeyboard, queuedKeyboard, retryKeyboard, statusHeader, updatePreview, videoKeyboard } from "./preview.ts";
+import { pendingKeyboard, queuedKeyboard, refreshPreview, retryKeyboard, statusHeader, updatePreview, videoKeyboard } from "./preview.ts";
 import { checkPrice } from "./pricecheck.ts";
 import { ADMIN_CAPTION_MINUTES, NEEDS_ADMIN, NO_CAPTION } from "./review.ts";
 import { goUrl } from "./render.ts";
@@ -16,6 +16,7 @@ import {
   getOrCreateLink,
   getPost,
   lastPublishedAt,
+  listQueued,
   countPending,
   postsAwaitingCaption,
   queueTail,
@@ -29,7 +30,7 @@ import {
   postImageFileId,
   updatePostPrice,
 } from "./repo.ts";
-import { formatSlot, nextSlot, spreadSlot } from "./schedule.ts";
+import { formatSlot, inHours, nextSlot, spreadSlot } from "./schedule.ts";
 import type { Keyboard } from "./telegram.ts";
 import type { PostRow } from "./types.ts";
 import { brl, discountPct, errorMessage, escapeHtml } from "./util.ts";
@@ -99,7 +100,8 @@ export async function publishEverywhere(
  * With the queue on, the post waits for its slot; if the slot is now, it goes out right away.
  */
 export async function approvePost(cfg: Config, db: Db, postId: number, opts: { auto?: boolean } = {}): Promise<string> {
-  if (cfg.queue.intervalMinutes <= 0) {
+  const { paused } = cfg.control;
+  if (cfg.queue.intervalMinutes <= 0 && !paused) {
     if (!(await transition(db, postId, "pending", "publishing"))) return "Esse post já foi processado.";
     return finishPublishing(cfg, db, postId, { checkPrice: true });
   }
@@ -107,12 +109,12 @@ export async function approvePost(cfg: Config, db: Db, postId: number, opts: { a
   const now = new Date();
   // Spread over the time left until the next search, sharing it with the previews still waiting.
   const at = spreadSlot(now, await queueTail(db), await countPending(db), cfg.queue);
-  if (at.getTime() <= now.getTime() + 60_000 && (await transition(db, postId, "queued", "publishing"))) {
+  if (!paused && at.getTime() <= now.getTime() + 60_000 && (await transition(db, postId, "queued", "publishing"))) {
     return finishPublishing(cfg, db, postId, { checkPrice: true });
   }
   await setSchedule(db, postId, at);
   const post = (await getPost(db, postId)) as PostRow;
-  const who = opts.auto ? " · aprovado automaticamente 🤖" : "";
+  const who = `${opts.auto ? " · aprovado automaticamente 🤖" : ""}${paused ? " · ⏸️ pausado: sai quando você retomar" : ""}`;
   await updatePreview(cfg, post, `${statusHeader(post, "🕒", `Agendado para ${formatSlot(at, now)}`)}${who}`, queuedKeyboard(post));
   return `Agendado para ${formatSlot(at, now)}`;
 }
@@ -121,6 +123,26 @@ export async function approvePost(cfg: Config, db: Db, postId: number, opts: { a
 export async function publishNow(cfg: Config, db: Db, postId: number): Promise<string> {
   if (!(await transition(db, postId, "queued", "publishing"))) return "Esse post não está na fila.";
   return finishPublishing(cfg, db, postId, { checkPrice: true });
+}
+
+/** "Publicar a próxima agora" on /admin: the queue's first, also while paused (the admin asked). */
+export async function publishNext(cfg: Config, db: Db): Promise<string> {
+  const next = (await listQueued(db))[0];
+  return next ? publishNow(cfg, db, next.id) : "A fila está vazia.";
+}
+
+/** A time the admin picked on /admin. It still waits for POSTING_HOURS and for the gap to the last post. */
+export async function reschedulePost(cfg: Config, db: Db, postId: number, at: Date): Promise<string> {
+  const now = new Date();
+  if (at.getTime() < now.getTime() - 60_000) return "Esse horário já passou.";
+  if (at.getTime() > now.getTime() + 30 * 86_400_000) return "Escolha um dia nos próximos 30.";
+  const post = await getPost(db, postId);
+  if (post?.status !== "queued") return "Esse post não está na fila.";
+  await setSchedule(db, postId, at, true);
+  await refreshPreview(cfg, { ...post, scheduled_at: at.toISOString() }).catch((e) => console.error("preview edit failed", errorMessage(e)));
+  return inHours(at, cfg.queue)
+    ? `#${postId} agendado para ${formatSlot(at, now)}.`
+    : `#${postId} agendado para ${formatSlot(at, now)}, mas fora do horário de postagem: sai quando ele abrir.`;
 }
 
 /** ↩️ on a queued post: back to a normal preview. */
@@ -165,6 +187,7 @@ export async function releaseUncaptioned(cfg: Config, db: Db): Promise<number> {
  * and wait for POSTING_HOURS instead of going out in a burst. ⚡ skips this.
  */
 export async function publishDue(cfg: Config, db: Db): Promise<number> {
+  if (cfg.control.paused) return 0;
   const now = new Date();
   if (nextSlot(now, null, cfg.queue).getTime() > now.getTime()) return 0; // outside POSTING_HOURS
   const last = await lastPublishedAt(db);

@@ -33,7 +33,7 @@ export const AI_CRAWLERS = [
   "meta-externalagent",
 ];
 
-const PRIVATE_PATHS = ["/go/", "/wa/", "/x/", "/wr/", "/telegram/"];
+const PRIVATE_PATHS = ["/go/", "/wa/", "/x/", "/wr/", "/telegram/", "/internal/"];
 
 export function robotsTxt(cfg: Config): string {
   const rules = ["Allow: /", ...PRIVATE_PATHS.map((p) => `Disallow: ${p}`)].join("\n");

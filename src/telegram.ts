@@ -41,8 +41,10 @@ export async function sendPost(
   html: string,
   imageUrl?: string | null,
   keyboard?: Keyboard,
+  opts: { silent?: boolean } = {},
 ): Promise<{ messageId: number; hasPhoto: boolean }> {
   const reply_markup = keyboard ? { inline_keyboard: keyboard } : undefined;
+  const disable_notification = opts.silent || undefined;
   if (imageUrl && visibleLength(html) <= CAPTION_LIMIT) {
     try {
       const msg = await tg<{ message_id: number }>(token, "sendPhoto", {
@@ -51,6 +53,7 @@ export async function sendPost(
         caption: html,
         parse_mode: "HTML",
         reply_markup,
+        disable_notification,
       });
       return { messageId: msg.message_id, hasPhoto: true };
     } catch (error) {
@@ -64,6 +67,7 @@ export async function sendPost(
     parse_mode: "HTML",
     link_preview_options: { is_disabled: false },
     reply_markup,
+    disable_notification,
   });
   return { messageId: msg.message_id, hasPhoto: false };
 }
@@ -187,15 +191,28 @@ export async function sendPhotoFile(
   image: UploadedImage,
   html: string,
   keyboard?: Keyboard,
+  opts: { silent?: boolean } = {},
 ): Promise<{ messageId: number; fileId: string }> {
   const form = new FormData();
   form.append("chat_id", chatId);
   form.append("caption", html);
   form.append("parse_mode", "HTML");
   if (keyboard) form.append("reply_markup", JSON.stringify({ inline_keyboard: keyboard }));
+  if (opts.silent) form.append("disable_notification", "true");
   form.append("photo", imageBlob(image), `foto.${image.mime.includes("png") ? "png" : "jpg"}`);
   const msg = await multipart<PhotoMessage>(token, "sendPhoto", form);
   return { messageId: msg.message_id, fileId: largestFileId(msg) };
+}
+
+/** Uploads a JPEG as a file: photos are shrunk to 1280 px, files stay as they are. No sound. */
+export async function sendDocumentFile(token: string, chatId: string, image: UploadedImage, filename: string): Promise<{ messageId: number; fileId: string }> {
+  const form = new FormData();
+  form.append("chat_id", chatId);
+  form.append("disable_notification", "true");
+  form.append("document", imageBlob(image), filename);
+  const msg = await multipart<{ message_id: number; document?: { file_id: string } }>(token, "sendDocument", form);
+  if (!msg.document) throw new TelegramError("Telegram returned no file");
+  return { messageId: msg.message_id, fileId: msg.document.file_id };
 }
 
 /**

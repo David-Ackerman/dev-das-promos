@@ -1,12 +1,16 @@
 import { handleAdmin } from "./admin/routes.ts";
+import { type AiBinding, handleImageRoute } from "./ai/images/route.ts";
 import { trackAiCalls } from "./ai/track.ts";
 import { handleUpdate, type TgUpdate, triggerCollect } from "./bot.ts";
 import { activeCampaign, type Config, type Env } from "./config.ts";
+import { heartbeat, summaryTick } from "./central.ts";
 import type { Db } from "./db.ts";
+import { instagramTick } from "./instagram.ts";
 import { publishDue, releaseUncaptioned } from "./publish.ts";
 import { goUrl } from "./render.ts";
 import { categoryBySlug, categoryPath } from "./categories.ts";
-import { adminPhotoFileId, categoryDeals, dealDetail, findDeals, getPost, postImageFileId, priceHistory, recordClick, recordSiteView, resolveLink, similarDeals, siteCoupons, siteDeals, sitemapDeals } from "./repo.ts";
+import { adminPhotoFileId, categoryDeals, dealDetail, findDeals, getInstagramPost, getPost, postImageFileId, priceHistory, recordClick, recordSiteView, resolveLink, similarDeals, siteCoupons, siteDeals, sitemapDeals } from "./repo.ts";
+import { withSettings } from "./settings.ts";
 import { sendText, telegramFileUrl } from "./telegram.ts";
 import { whatsappShareUrl, xSharePage, xShareText } from "./share.ts";
 import { categoryPage, dealPage, dealPath, privacyPage, sitePage, siteSource, slugify, withSource } from "./site.ts";
@@ -25,12 +29,14 @@ import { BOT_UA, isValidCode, sha256Hex, titleKeywords } from "./util.ts";
  *   POST /mcp               MCP server for AI agents (src/mcp.ts)
  *   GET  /api/ofertas[/:id], /openapi.json   JSON search for AI agents / GPT actions
  *   GET  /privacidade       privacy notice
- *   GET  /admin[/ofertas|/canais|/categorias|/enquetes|/saude], POST /admin/login|logout   the admin's dashboard (src/admin/)
+ *   GET  /admin[/criar|/resultados|/ajustes|…], POST /admin/login|logout|acao|criar|ajustes   the admin's central (src/admin/)
  *   GET  /go/:code          tracked redirect to the affiliate link (logs the click)
  *   GET  /wa/:code          opens WhatsApp with the post text ready to send
  *   GET  /x/:code           page to copy the X post or open it in the X app
  *   GET  /wr/:id            opens WhatsApp with the weekly roundup ready to send
  *   GET  /img/:id.jpg       a post's own photo (AI scene or the admin's), streamed from Telegram (:id-plain.jpg = without the price, :id-admin.jpg = the admin's photo)
+ *   GET  /ig/:id-:n.jpg     a picture on its way to Instagram, only while its post is being published
+ *   POST /internal/image    runs an image model for the GitHub jobs (src/ai/images/route.ts)
  *   POST /telegram/webhook  your bot's buttons and commands
  *   GET  /health
  * Plus crons (wrangler.toml): QUEUE_CRON publishes queued posts when their time
@@ -106,7 +112,7 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
       }
       if (path === "/admin" || path.startsWith("/admin/")) {
         const { db, cfg } = getDeps(env);
-        return handleAdmin(cfg, db, request, url, path);
+        return handleAdmin(cfg, db, request, url, path, ctx);
       }
       if (path === "/privacidade" && isRead) {
         const source = siteSource(url.searchParams.get("src"), request.headers.get("referer"));
@@ -160,6 +166,22 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
         return new Response(withSource(sitePage(cfg, deals, coupons), source), {
           headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=300" },
         });
+      }
+
+      if (path === "/internal/image" && request.method === "POST") {
+        // Bindings are objects among the env's strings.
+        const ai = (env as Record<string, unknown>).AI as AiBinding | undefined;
+        return handleImageRoute(getDeps(env).cfg.telegram.webhookSecret, ai, request, url);
+      }
+
+      const ig = path.match(/^\/ig\/(\d{1,9})-(\d{1,2})\.jpg$/);
+      if (ig && isRead) {
+        const { db, cfg } = getDeps(env);
+        const row = await getInstagramPost(db, Number(ig[1]));
+        const fileId = row?.status === "running" ? row.files[Number(ig[2])] : undefined;
+        const file = fileId ? await fetch(await telegramFileUrl(cfg.telegram.botToken, fileId)) : undefined;
+        if (!file?.ok || !file.body) return new Response("Not found", { status: 404 });
+        return new Response(request.method === "HEAD" ? null : file.body, { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } });
       }
 
       const img = path.match(/^\/img\/(\d{1,9})(-plain|-admin)?(?:\.jpg)?$/);
@@ -234,8 +256,12 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
         const update = (await request.json().catch(() => undefined)) as TgUpdate | undefined;
         if (!update || typeof update !== "object") return new Response("bad request", { status: 400 });
         // Answer Telegram right away; do the work in the background.
-        const tracked = trackAiCalls(cfg, db, "worker", (saving) => ctx.waitUntil(saving));
-        ctx.waitUntil(handleUpdate(tracked.cfg, db, update));
+        ctx.waitUntil(
+          (async () => {
+            const tracked = trackAiCalls(await withSettings(cfg, db), db, "worker", (saving) => ctx.waitUntil(saving));
+            await handleUpdate(tracked.cfg, db, update);
+          })(),
+        );
         return new Response("ok");
       }
 
@@ -243,18 +269,22 @@ export function createHandler(getDeps: (env: Env) => { cfg: Config; db: Db }) {
     },
 
     async scheduled(event: { cron?: string }, env: Env, ctx: Ctx): Promise<void> {
-      const { cfg, db } = getDeps(env);
+      const { cfg: defaults, db } = getDeps(env);
+      const cfg = await withSettings(defaults, db);
       if (event.cron === QUEUE_CRON) {
         ctx.waitUntil(
           (async () => {
             await releaseUncaptioned(cfg, db).catch((e: unknown) => console.error("releasing uncaptioned posts failed", e));
             await publishDue(cfg, db).catch((e: unknown) => console.error("queue publish failed", e));
+            await instagramTick(cfg, db).catch((e: unknown) => console.error("instagram tick failed", e));
+            await heartbeat(db).catch((e: unknown) => console.error("heartbeat failed", e));
           })(),
         );
         return;
       }
       if (event.cron === CAMPAIGN_CRON) {
         ctx.waitUntil(pollTick(cfg, db).catch((e: unknown) => console.error("poll tick failed", e)));
+        ctx.waitUntil(summaryTick(cfg, db).catch((e: unknown) => console.error("daily summary failed", e)));
         const tick = campaignTick(cfg, new Date());
         if (tick.roundup) ctx.waitUntil(proposeRoundup(cfg, db).catch((e: unknown) => console.error("campaign roundup failed", e)));
         if (!tick.collect) return;

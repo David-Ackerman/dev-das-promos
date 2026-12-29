@@ -59,10 +59,30 @@ export function formatSlot(at: Date, now: Date): string {
 }
 
 /** Brasília hour of `at` as a fraction (14:30 -> 14.5). */
-function brtHour(at: Date): number {
+export function brtHour(at: Date): number {
   const local = new Date(at.getTime() + BRT_OFFSET_MS);
   return local.getUTCHours() + local.getUTCMinutes() / 60;
 }
+
+/** Is `at` inside these Brasília hours? 23 to 7 goes over midnight. */
+export function inHours(at: Date, hours: { startHour: number; endHour: number }): boolean {
+  const h = brtHour(at);
+  const { startHour, endHour } = hours;
+  return startHour < endHour ? h >= startHour && h < endHour : h >= startHour || h < endHour;
+}
+
+/** What an <input type="datetime-local"> sends ("2026-12-29T14:30"), in Brasília time. */
+export function parseLocalTime(value: string): Date | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return undefined;
+  const at = new Date(`${value}:00-03:00`);
+  return Number.isNaN(at.getTime()) ? undefined : at;
+}
+/** "28/12 18:25" in Brasília. */
+export function formatStamp(at: Date): string {
+  const [day, time] = toLocalTime(at).split("T") as [string, string];
+  return `${day.slice(8)}/${day.slice(5, 7)} ${time}`;
+}
+export const toLocalTime = (at: Date) => new Date(at.getTime() + BRT_OFFSET_MS).toISOString().slice(0, 16);
 
 /** `hour` o'clock (Brasília) on the day of `at`, as a real instant; hour may be ≥ 24 (next day). */
 function atBrtHour(at: Date, hour: number): Date {

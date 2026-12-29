@@ -5,6 +5,7 @@ import { trackAiCalls } from "../ai/track.ts";
 import { MAX_LINKS, postFromLink } from "../bot.ts";
 import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
+import { withSettings } from "../settings.ts";
 import { parseSubmissions } from "../manual.ts";
 import { sendText } from "../telegram.ts";
 import { errorMessage, escapeHtml, truncate } from "../util.ts";
@@ -17,7 +18,7 @@ const settings = loadConfig(process.env);
 if (chatId !== settings.telegram.adminChatId) throw new Error("LINKS_CHAT_ID is not the admin chat");
 
 const db = createNodeDb(settings.databaseUrl);
-const { cfg, flush } = trackAiCalls(settings, db, "jobs");
+const { cfg, flush } = trackAiCalls(await withSettings(settings, db), db, "jobs");
 const subs = parseSubmissions(text, MAX_LINKS);
 const failed: string[] = [];
 try {

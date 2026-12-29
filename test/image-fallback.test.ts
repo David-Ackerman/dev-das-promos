@@ -60,9 +60,17 @@ function deps(spent = 0): ImageDeps & { made: [string, number][] } {
 
 describe("pixel work", () => {
   it("spots white backgrounds and blank pictures without any AI", async () => {
-    assert.deepEqual(await imageTools.analyze({ bytes: await picture("#ffffff"), mime: "image/png" }), { whiteBackground: true, blank: false });
-    assert.deepEqual(await imageTools.analyze({ bytes: await picture("#305080"), mime: "image/png" }), { whiteBackground: false, blank: false });
+    assert.deepEqual(await imageTools.analyze({ bytes: await picture("#ffffff"), mime: "image/png" }), { whiteBackground: true, whiteFrame: true, blank: false });
+    assert.deepEqual(await imageTools.analyze({ bytes: await picture("#305080"), mime: "image/png" }), { whiteBackground: false, whiteFrame: false, blank: false });
     assert.equal((await imageTools.analyze({ bytes: await picture("#ffffff", "#ffffff"), mime: "image/png" })).blank, true);
+  });
+  it("sees the white behind a product cropped tight, but not white inside a photo", async () => {
+    // Amazon's crops: the product touches every side, so most of the border isn't white.
+    const cropped = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#fff"/><circle cx="300" cy="300" r="370" fill="#303030"/></svg>`;
+    const inside = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#705030"/><rect x="200" y="200" width="200" height="200" fill="#fff"/></svg>`;
+    const analyze = async (svg: string) => imageTools.analyze({ bytes: new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer()), mime: "image/png" });
+    assert.deepEqual(await analyze(cropped), { whiteBackground: true, whiteFrame: false, blank: false });
+    assert.equal((await analyze(inside)).whiteBackground, false);
   });
   it("cuts the product out onto the branded background, keeping its colour", async () => {
     const { image: out } = await imageTools.brand({ bytes: await picture("#ffffff"), mime: "image/png" });

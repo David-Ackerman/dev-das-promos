@@ -1,5 +1,6 @@
 import { renderInput } from "../preview.ts";
 import { renderTelegram } from "../render.ts";
+import { inHours } from "../schedule.ts";
 import { CAPTION_LIMIT, editAnyMessage, sendPost, sendText, tg, visibleLength } from "../telegram.ts";
 import { escapeHtml, truncate } from "../util.ts";
 import { roundupText } from "./roundup-text.ts";
@@ -16,7 +17,9 @@ export const telegram: ChannelAdapter & { roundup: RoundupAbility; poll: PollAbi
   render: (cfg, post, link) => renderTelegram(renderInput(cfg, post, link)),
 
   async send({ cfg }, target, post, link) {
-    const { messageId } = await sendPost(cfg.telegram.botToken, target, telegram.render(cfg, post, link), post.image_url);
+    const { messageId } = await sendPost(cfg.telegram.botToken, target, telegram.render(cfg, post, link), post.image_url, undefined, {
+      silent: cfg.control.quiet.on && inHours(new Date(), cfg.control.quiet),
+    });
     return { externalId: String(messageId) };
   },
 

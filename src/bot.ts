@@ -1,6 +1,7 @@
 import { candidateFromPost, generateCaption } from "./ai.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
+import { dispatchWorkflow } from "./github.ts";
 import {
   ADMIN_PHOTO_NOTE,
   EDIT_HINT,
@@ -184,29 +185,8 @@ export async function regenerateCaption(cfg: Config, db: Db, post: PostRow): Pro
   if (caption.error) await aiBusyFallback(cfg, caption.error);
 }
 
-/** Starts a GitHub Actions workflow of this repo (needs GH_DISPATCH_TOKEN + GH_REPO). */
-async function dispatchWorkflow(
-  gh: NonNullable<Config["githubDispatch"]>,
-  workflow: string,
-  inputs?: Record<string, string>,
-): Promise<Response> {
-  return fetch(
-    `https://api.github.com/repos/${gh.repo}/actions/workflows/${workflow}/dispatches`,
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${gh.token}`,
-        accept: "application/vnd.github+json",
-        "user-agent": "das-promos-bot",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ ref: gh.ref, ...(inputs ? { inputs } : {}) }),
-    },
-  );
-}
-
 /** 🎬 / /video: the video is built in GitHub Actions (ffmpeg) and arrives in the admin chat. */
-async function requestVideo(cfg: Config, db: Db, postId: number): Promise<string> {
+export async function requestVideo(cfg: Config, db: Db, postId: number): Promise<string> {
   const gh = cfg.githubDispatch;
   if (!gh) return "Configure GH_DISPATCH_TOKEN e GH_REPO para gerar vídeos.";
   const post = await getPost(db, postId);
@@ -220,7 +200,7 @@ async function requestVideo(cfg: Config, db: Db, postId: number): Promise<string
  * 🖼️ Nova imagem: the scene is made in GitHub Actions (no 30s limit there).
  * "auto" (links the admin sends) only replaces white-background / text-heavy photos.
  */
-async function requestImage(cfg: Config, db: Db, postId: number, mode: "force" | "auto"): Promise<string> {
+export async function requestImage(cfg: Config, db: Db, postId: number, mode: "force" | "auto"): Promise<string> {
   const gh = cfg.githubDispatch;
   if (!cfg.images.model) return "Configure IMAGE_MODEL para gerar imagens.";
   if (!gh) return "Configure GH_DISPATCH_TOKEN e GH_REPO para gerar imagens.";
@@ -246,6 +226,27 @@ async function restoreStorePhoto(cfg: Config, db: Db, postId: number): Promise<s
   const fresh = (await getPost(db, postId)) as PostRow;
   await swapPreviewPhoto(cfg, db, fresh, post.store_image_url);
   return "Foto da loja de volta.";
+}
+
+/** What a named invite link may be called ("" = nothing usable in it). */
+export const inviteName = (raw: string) => raw.trim().split(/\s+/).join("-").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
+
+/** /link: a named invite link per group, so the dashboard tells where members came from. */
+export async function createInviteLinks(cfg: Config, name: string): Promise<{ group: string; link: string }[]> {
+  const out: { group: string; link: string }[] = [];
+  for (const group of cfg.telegram.groupChatIds) {
+    const made = await tg<{ invite_link: string }>(cfg.telegram.botToken, "createChatInviteLink", { chat_id: group, name }).catch(
+      (e: unknown) => ({ invite_link: `⚠️ ${errorMessage(e)} (o bot precisa ser admin com permissão de convidar)` }),
+    );
+    out.push({ group, link: made.invite_link });
+  }
+  return out;
+}
+
+/** Text typed on /admin, handled as if the admin had sent it to the bot: previews and questions arrive in Telegram. */
+export async function handleAdminText(cfg: Config, db: Db, text: string): Promise<void> {
+  const from = Number(cfg.telegram.adminUserIds[0]);
+  await handleUpdate(cfg, db, { update_id: 0, message: { message_id: 0, chat: { id: Number(cfg.telegram.adminChatId), type: "private" }, from: { id: from }, text } });
 }
 
 /** More links than this in one message go to GitHub Actions (links.yml): the Worker only has ~30s. */
@@ -601,7 +602,7 @@ async function handleMessage(cfg: Config, db: Db, msg: TgMessage) {
       return;
     }
     case "/link": {
-      const name = text.split(/\s+/).slice(1).join("-").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
+      const name = inviteName(text.split(/\s+/).slice(1).join(" "));
       if (!name) {
         await sendText(token, chatId, "Use assim: <code>/link ig-bio</code> (um nome para a origem: ig-bio, tiktok-bio, site, x-bio…)");
         return;
@@ -610,13 +611,7 @@ async function handleMessage(cfg: Config, db: Db, msg: TgMessage) {
         await sendText(token, chatId, "Nenhum grupo configurado em TELEGRAM_GROUP_IDS.");
         return;
       }
-      const lines: string[] = [];
-      for (const group of cfg.telegram.groupChatIds) {
-        const link = await tg<{ invite_link: string }>(token, "createChatInviteLink", { chat_id: group, name }).catch(
-          (e: unknown) => ({ invite_link: `⚠️ ${errorMessage(e)} (o bot precisa ser admin com permissão de convidar)` }),
-        );
-        lines.push(`${group}: ${escapeHtml(link.invite_link)}`);
-      }
+      const lines = (await createInviteLinks(cfg, name)).map((l) => `${l.group}: ${escapeHtml(l.link)}`);
       await sendText(token, chatId, `🔗 Link "<b>${escapeHtml(name)}</b>":\n${lines.join("\n")}\n\nQuem entrar por ele aparece no painel (Canais e origens) como "${escapeHtml(name)}".`);
       return;
     }

@@ -52,6 +52,9 @@ export interface Offer {
   discountPct: number;
 }
 
+/** How the note of a post whose picture is an AI scene starts (posts.image_note). */
+export const AI_SCENE_NOTE = "🖼️ imagem de IA";
+
 /** `plain` is the same picture without the price, made when `image` has one. */
 export interface Branded {
   image: UploadedImage;
@@ -83,7 +86,8 @@ export interface ImageReport {
 
 /** Pixel work (src/jobs/image-tools.ts). Passed in by the jobs: it needs a native library. */
 export interface ImageTools {
-  analyze(photo: UploadedImage): Promise<{ whiteBackground: boolean; blank: boolean }>;
+  /** whiteFrame: white all around. An AI scene may have a bright window, but not that. */
+  analyze(photo: UploadedImage): Promise<{ whiteBackground: boolean; whiteFrame?: boolean; blank: boolean }>;
   /** The product in the channel's own picture, with the offer's price when given. */
   brand(photo: UploadedImage, offer?: Offer): Promise<Branded>;
   /** An AI scene, untouched, with the logo and the offer in a strip below it. */
@@ -107,9 +111,9 @@ export async function downloadPhoto(url: string): Promise<UploadedImage | undefi
   return undefined;
 }
 
-/** Asks a vision model what the photo looks like. Throws when it can't tell. */
-export async function checkPhoto(ai: AiConfig, model: string, photo: UploadedImage, title: string): Promise<PhotoCheck> {
-  const result = await runTask(ai, PHOTO_CHECK, { photo, title }, { where: "jobs", models: [model] });
+/** Asks a vision model (the next one when it doesn't answer) what the photo looks like. Throws when none can tell. */
+export async function checkPhoto(ai: AiConfig, models: string[], photo: UploadedImage, title: string): Promise<PhotoCheck> {
+  const result = await runTask(ai, PHOTO_CHECK, { photo, title }, { where: "jobs", models });
   if (!result.ok) throw new Error(result.error);
   return result.out;
 }
@@ -131,9 +135,8 @@ export async function generateScene(ai: AiConfig, cfg: ImageConfig, model: strin
   const prompt = scenePrompt(title, scene);
   try {
     if (provider === "cloudflare") {
-      if (!cfg.cloudflare) throw new Error("CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_AI_TOKEN are not set");
       if (!tools) throw new Error("only runs in the GitHub jobs");
-      return await cloudflare.generate(cfg.cloudflare, name, await tools.shrink(photo, 511), prompt);
+      return await cloudflare.generate(cfg, name, await tools.shrink(photo, 511), prompt);
     }
     if (provider === "gemini") {
       const key = cfg.geminiKey ?? ai.providers.gemini?.apiKey;
@@ -202,7 +205,7 @@ async function aiScene(
       await deps.record?.(model, cost); // billed even if we turn the picture down
       answered = true;
       const result = await deps.tools?.analyze(image).catch(() => undefined);
-      if (result && (result.blank || result.whiteBackground)) throw new Error(`${model}: the picture came out blank or on white`);
+      if (result && (result.blank || (result.whiteFrame ?? result.whiteBackground))) throw new Error(`${model}: the picture came out blank or on white`);
       trace.attempts.push({ model, outcome: "ok", ms: Date.now() - startedAt });
       return { image, model };
     } catch (error) {
@@ -268,9 +271,9 @@ async function decide(
 
   let check: PhotoCheck | undefined;
   const checkTask = ai.tasks?.["photo-check"];
-  const checkModel = cfg.checkModel ?? checkTask?.models?.[0];
-  if (checkModel && !checkTask?.off) {
-    check = await checkPhoto(ai, checkModel, photo, product.title).catch((error) => {
+  const checkModels = cfg.checkModels.length ? cfg.checkModels : (checkTask?.models ?? []);
+  if (checkModels.length && !checkTask?.off) {
+    check = await checkPhoto(ai, checkModels, photo, product.title).catch((error) => {
       log(`photo check failed: ${errorMessage(error)}`);
       trace.checkError = errorMessage(error);
       return undefined;
@@ -292,7 +295,7 @@ async function decide(
       trace.detail = `cena sem logo e preço: ${errorMessage(error)}`;
       return undefined;
     });
-    return { kind: "generated", ...withPrice(framed ?? { image: made.image }), model: made.model, note: `🖼️ imagem de IA (${problem})` };
+    return { kind: "generated", ...withPrice(framed ?? { image: made.image }), model: made.model, note: `${AI_SCENE_NOTE} (${problem})` };
   }
   trace.detail = made.why;
   // The free fallback: only for white backgrounds (or on request); it wouldn't remove text.

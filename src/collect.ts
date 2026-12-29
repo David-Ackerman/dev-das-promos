@@ -321,6 +321,14 @@ async function collectDeals(
     const shopee = { ...cfg.shopee, keywords: ["", ...shopeeTopics] };
     sources.push(["Shopee", () => (deps.fetchShopee ? deps.fetchShopee(shopee) : fetchShopeeCandidates(shopee, 20, log))]);
   }
+  const off = cfg.control.storesOff;
+  if (sources.length && off.length) {
+    // "Amazon (busca)" is Amazon too.
+    const on = sources.filter(([name]) => !off.includes(name.split(" ")[0]!.toLowerCase()));
+    log(`Stores switched off on /admin: ${off.join(", ")}`);
+    sources.splice(0, sources.length, ...on);
+    if (!on.length) return;
+  }
   if (!sources.length) throw new Error("No marketplace configured: set the AMAZON_* (API, or AMAZON_SCRAPE=on) and/or SHOPEE_* settings.");
 
   for (const [name, fetchFn] of sources) {
@@ -527,7 +535,7 @@ async function collectDeals(
     }
   }
 
-  if (cfg.mercadolivre) {
+  if (cfg.mercadolivre && !cfg.control.storesOff.includes("mercadolivre")) {
     try {
       await sendMlBatch(cfg, db, { dryRun: opts.dryRun, log });
     } catch (error) {

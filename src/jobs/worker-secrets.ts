@@ -90,6 +90,8 @@ for (const key of WORKER_KEYS) {
 for (const key of ["DATABASE_URL", "PUBLIC_BASE_URL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID", "TELEGRAM_WEBHOOK_SECRET"]) {
   if (!secrets[key]) throw new Error(`${key} is required for the Worker`);
 }
+// The Worker only decides when to post on Instagram: it knows there is a token, never the token.
+if (process.env.INSTAGRAM_ACCESS_TOKEN?.trim()) secrets.INSTAGRAM_READY = "1";
 if (secrets.ADMIN_USER || secrets.ADMIN_PASSWORD) {
   if (!secrets.ADMIN_USER || (secrets.ADMIN_PASSWORD ?? "").trim().length < MIN_ADMIN_PASSWORD) {
     console.log(`::warning::/admin stays off: set both ADMIN_USER and ADMIN_PASSWORD (at least ${MIN_ADMIN_PASSWORD} characters).`);

@@ -68,6 +68,11 @@ up to date when you add a route, cron, workflow, table or provider).
   only after a second ✅ (for `POLL_WINNER_DAYS`). Say exactly what a winner does:
   the groups' adds a search topic; X's only opens X's extra slots (soft, never
   holds a slot, only in `X_MODE=thread`).
+- `/admin/ajustes` saves to `settings` (`src/settings.ts`): the environment gives defaults, a saved
+  value wins. New entry points must use `withSettings`, and never rename a setting's key.
+- Instagram (`src/instagram.ts`) isn't a channel: the Worker picks and dispatches, only
+  `src/jobs/instagram.ts` posts. Never retry one automatically (it may have gone out), never give the
+  Worker the token, and draw its pictures from the product, never from a post's finished picture.
 - Coupons (`/cupom`, `src/coupon.ts`) are posts with `kind = 'coupon'`,
   `price_cents = 0` and their details in `posts.coupon` (jsonb). Product-only
   queries (site cards, deal pages, sitemap, roundup, price re-checks) must

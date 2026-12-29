@@ -1,5 +1,5 @@
 import type { AiCall } from "./ai/client.ts";
-import type { PollAudience } from "./config.ts";
+import type { InstagramKind, PollAudience } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { SiteDeal } from "./site.ts";
 import { type Category, CATEGORY_PHRASES, categoryOf } from "./categories.ts";
@@ -934,15 +934,15 @@ export async function countPending(db: Db): Promise<number> {
 /** The last post that went out or is waiting to: the next one is spaced from it. */
 export async function queueTail(db: Db): Promise<Date | null> {
   const rows = await db.query<{ last: string | null }>(
-    `SELECT to_char(greatest(max(scheduled_at) FILTER (WHERE status = 'queued'), max(published_at))
+    `SELECT to_char(greatest(max(scheduled_at) FILTER (WHERE status = 'queued' AND NOT schedule_by_admin), max(published_at))
                     AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last
      FROM posts`,
   );
   return rows[0]?.last ? new Date(rows[0].last) : null;
 }
 
-export async function setSchedule(db: Db, postId: number, at: Date | null): Promise<void> {
-  await db.query(`UPDATE posts SET scheduled_at = $2::timestamptz WHERE id = $1`, [postId, at?.toISOString() ?? null]);
+export async function setSchedule(db: Db, postId: number, at: Date | null, byAdmin = false): Promise<void> {
+  await db.query(`UPDATE posts SET scheduled_at = $2::timestamptz, schedule_by_admin = $3 WHERE id = $1`, [postId, at?.toISOString() ?? null, byAdmin]);
 }
 
 const BRT_DAY = `(created_at AT TIME ZONE 'America/Sao_Paulo')::date = (now() AT TIME ZONE 'America/Sao_Paulo')::date`;
@@ -1997,4 +1997,183 @@ export async function promptVersions(db: Db, r: DashboardRange): Promise<{ versi
      GROUP BY p.prompt_version ORDER BY max(p.id) DESC LIMIT 8`,
     [...windowParams(r), BOT_UA.source],
   );
+}
+
+// ---------- The admin's central: settings, today's numbers, Instagram ----------
+
+export async function readSettings(db: Db): Promise<Record<string, unknown>> {
+  const rows = await db.query<{ key: string; value: unknown }>(`SELECT key, value FROM settings`);
+  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+}
+
+export async function saveSetting(db: Db, key: string, value: unknown): Promise<void> {
+  await db.query(
+    `INSERT INTO settings (key, value) VALUES ($1, $2::text::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    [key, JSON.stringify(value)],
+  );
+}
+
+/** True for one caller only: the first to put `value` on `key` ("the summary of day X was sent"). */
+export async function claimOnce(db: Db, key: string, value: string): Promise<boolean> {
+  const rows = await db.query(
+    `INSERT INTO settings (key, value) VALUES ($1, to_jsonb($2::text))
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now() WHERE settings.value <> EXCLUDED.value
+     RETURNING key`,
+    [key, value],
+  );
+  return rows.length > 0;
+}
+
+const BRT_TODAY = `(now() AT TIME ZONE 'America/Sao_Paulo')::date`;
+const isToday = (column: string) => `(${column} AT TIME ZONE 'America/Sao_Paulo')::date = ${BRT_TODAY}`;
+
+export interface TodayRow {
+  /** Seconds since the queue clock (every 5 minutes) last ran; null = never. */
+  heartbeat_age: number | null;
+  joins: number;
+  leaves: number;
+  clicks: { channel: string; n: number }[];
+  published: { store: string; n: number }[];
+  queued: { store: string; n: number }[];
+  sent: { channel: string; n: number }[];
+  /** Posts that failed somewhere today and weren't sent again. */
+  failed: number;
+}
+
+/** Everything /admin shows about today, in one trip. */
+export async function todayNumbers(db: Db): Promise<TodayRow> {
+  const list = (sql: string) => `(SELECT coalesce(jsonb_agg(t ORDER BY t.n DESC), '[]') FROM (${sql}) t)`;
+  const rows = await db.query<TodayRow>(
+    `SELECT
+      (SELECT extract(epoch FROM now() - updated_at)::int FROM settings WHERE key = 'heartbeat') AS heartbeat_age,
+      (SELECT count(*)::int FROM member_joins WHERE ${isToday("joined_at")}) AS joins,
+      (SELECT count(*)::int FROM member_joins WHERE ${isToday("left_at")}) AS leaves,
+      ${list(`SELECT ${DASHBOARD_CHANNEL} AS channel, count(*)::int AS n FROM clicks c JOIN links l ON l.code = c.code
+              WHERE ${isToday("c.clicked_at")} AND ${personClick(1)} GROUP BY 1`)} AS clicks,
+      ${list(`SELECT pr.marketplace AS store, count(*)::int AS n FROM posts p JOIN products pr ON pr.id = p.product_id
+              WHERE p.status IN ('published', 'partial') AND ${isToday("p.published_at")} GROUP BY 1`)} AS published,
+      ${list(`SELECT pr.marketplace AS store, count(*)::int AS n FROM posts p JOIN products pr ON pr.id = p.product_id
+              WHERE p.status = 'queued' GROUP BY 1`)} AS queued,
+      ${list(`SELECT channel, count(DISTINCT post_id)::int AS n FROM publications WHERE status = 'sent' AND ${isToday("created_at")} GROUP BY 1`)} AS sent,
+      (SELECT count(*)::int FROM posts WHERE status IN ('failed', 'partial') AND ${isToday("coalesce(published_at, decided_at, created_at)")}) AS failed`,
+    [BOT_UA.source],
+  );
+  return rows[0]!;
+}
+
+/** The last delivery to each channel in the last 24 hours: a channel that recovered isn't a problem anymore. */
+export async function channelHealth(db: Db): Promise<{ channel: string; status: string; error: string | null }[]> {
+  return db.query(
+    `SELECT DISTINCT ON (channel) channel, status, error FROM publications
+     WHERE status IN ('sent', 'failed') AND created_at > now() - interval '24 hours' ORDER BY channel, id DESC`,
+  );
+}
+
+/** The newest posts that went out, for /admin. */
+export async function latestPublished(db: Db, limit: number): Promise<(PostRow & { published: string })[]> {
+  const rows = await db.query<{ id: number; published: string }>(
+    `SELECT id, ${BRT_MINUTE("published_at")} AS published FROM posts
+     WHERE status IN ('published', 'partial') AND published_at IS NOT NULL ORDER BY published_at DESC LIMIT $1`,
+    [limit],
+  );
+  const posts = new Map((await getPostsByIds(db, rows.map((r) => r.id))).map((p) => [p.id, p]));
+  return rows.flatMap((r) => (posts.has(r.id) ? [{ ...posts.get(r.id)!, published: r.published }] : []));
+}
+
+/** Minutes since the last automatic post on X; null when there's none. */
+export async function minutesSinceXPost(db: Db): Promise<number | null> {
+  const rows = await db.query<{ minutes: number | null }>(`SELECT (extract(epoch FROM now() - max(created_at)) / 60)::float8 AS minutes FROM x_usage WHERE kind = 'post'`);
+  return rows[0]?.minutes ?? null;
+}
+
+export interface InstagramRow {
+  id: number;
+  kind: InstagramKind;
+  post_id: number | null;
+  post_ids: number[];
+  status: "queued" | "running" | "published" | "failed";
+  files: string[];
+  media_id: string | null;
+  permalink: string | null;
+  error: string | null;
+  /** Brasília, "28/12 18:25". */
+  at: string;
+}
+
+const INSTAGRAM_SELECT = `SELECT id, kind, post_id, post_ids, status, files, media_id, permalink, error, ${BRT_MINUTE("coalesce(published_at, created_at)")} AS at FROM instagram_posts`;
+
+/** Today's count and the minutes since the last one, per kind. Failed ones don't use up the day. */
+export async function instagramToday(db: Db): Promise<{ kind: InstagramKind; n: number; minutes: number }[]> {
+  return db.query(
+    `SELECT kind, count(*) FILTER (WHERE status <> 'failed')::int AS n,
+            (extract(epoch FROM now() - max(created_at)) / 60)::float8 AS minutes
+     FROM instagram_posts WHERE day = ${BRT_TODAY} GROUP BY kind`,
+  );
+}
+
+/** Takes the slot; undefined when that post already went out in that format (or today's carousel exists). */
+export async function createInstagramPost(db: Db, kind: InstagramKind, postIds: number[]): Promise<number | undefined> {
+  const rows = await db.query<{ id: number }>(
+    `INSERT INTO instagram_posts (kind, post_id, post_ids) VALUES ($1, $2, $3::int[]) ON CONFLICT DO NOTHING RETURNING id`,
+    [kind, kind === "carousel" ? null : postIds[0], postIds],
+  );
+  return rows[0]?.id;
+}
+
+export async function getInstagramPost(db: Db, id: number): Promise<InstagramRow | undefined> {
+  return (await db.query<InstagramRow>(`${INSTAGRAM_SELECT} WHERE id = $1`, [id]))[0];
+}
+
+export async function findInstagramPost(db: Db, kind: InstagramKind, postId: number): Promise<InstagramRow | undefined> {
+  return (await db.query<InstagramRow>(`${INSTAGRAM_SELECT} WHERE kind = $1 AND post_id = $2`, [kind, postId]))[0];
+}
+
+export async function latestInstagram(db: Db, limit: number): Promise<InstagramRow[]> {
+  return db.query<InstagramRow>(`${INSTAGRAM_SELECT} ORDER BY id DESC LIMIT $1`, [limit]);
+}
+
+/** Only one caller wins each move, like `transition` for posts. */
+export async function transitionInstagram(db: Db, id: number, from: string, to: string, error?: string): Promise<boolean> {
+  const rows = await db.query(
+    `UPDATE instagram_posts SET status = $3, error = $4, updated_at = now(),
+            published_at = CASE WHEN $3 = 'published' THEN now() ELSE published_at END
+     WHERE id = $1 AND status = $2 RETURNING id`,
+    [id, from, to, error ?? null],
+  );
+  return rows.length > 0;
+}
+
+export async function setInstagramFiles(db: Db, id: number, files: string[]): Promise<void> {
+  await db.query(`UPDATE instagram_posts SET files = $2::text::jsonb, updated_at = now() WHERE id = $1`, [id, JSON.stringify(files)]);
+}
+
+export async function setInstagramMedia(db: Db, id: number, mediaId: string, permalink: string | undefined): Promise<void> {
+  await db.query(`UPDATE instagram_posts SET media_id = $2, permalink = $3 WHERE id = $1`, [id, mediaId, permalink ?? null]);
+}
+
+/** Jobs that were started and never came back. */
+export async function failStuckInstagram(db: Db, minutes: number, error: string): Promise<number[]> {
+  const rows = await db.query<{ id: number }>(
+    `UPDATE instagram_posts SET status = 'failed', error = $2, updated_at = now()
+     WHERE status IN ('queued', 'running') AND updated_at < now() - make_interval(mins => $1::int) RETURNING id`,
+    [minutes, error],
+  );
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Deals of the last 24 hours that are still on, best discount first, and never sent in this
+ * format (a carousel may repeat them). Without a photo there's nothing to show on Instagram.
+ */
+export async function instagramCandidates(db: Db, kind: InstagramKind, limit: number): Promise<number[]> {
+  const rows = await db.query<{ id: number }>(
+    `SELECT p.id FROM posts p JOIN products pr ON pr.id = p.product_id
+     WHERE p.status IN ('published', 'partial') AND p.kind = 'deal' AND p.deal_ended_at IS NULL
+       AND p.published_at > now() - interval '24 hours' AND coalesce(p.image_url, pr.image_url) IS NOT NULL
+       AND ($1 = 'carousel' OR NOT EXISTS (SELECT 1 FROM instagram_posts i WHERE i.kind = $1 AND i.post_id = p.id))
+     ORDER BY p.discount_pct DESC, p.published_at DESC LIMIT $2`,
+    [kind, limit],
+  );
+  return rows.map((r) => r.id);
 }

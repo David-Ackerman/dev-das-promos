@@ -30,6 +30,7 @@ flowchart TB
     telegram["Telegram Bot API"]
     xapi["X API v2"]
     wa["WhatsApp<br/>share / Evolution / Z-API"]
+    ig["Instagram API"]
   end
 
   subgraph compute["Compute"]
@@ -60,6 +61,7 @@ flowchart TB
   worker -->|"posts"| xapi & wa
   worker -->|"workflow_dispatch"| gha
   gha -->|"previews, alerts"| telegram
+  gha -->|"stories, feed, reels, carousel"| ig
   worker -->|"HTTP"| db
   gha -->|"TCP"| db
   worker & gha --> stores
@@ -85,7 +87,8 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | | `backup.yml` | Daily `pg_dump`, encrypted (`BACKUP_PASSPHRASE`), kept 90 days as an artifact | — |
 | | `restore.yml` | By hand: puts a `db-backup-N` artifact back, only into an empty database | — |
 | | `ai-check.yml` | Tries an AI task with the production keys, side by side with changed settings (manual) | `src/jobs/ai-check.ts` |
-| | `video.yml` | 10 s vertical video of a deal for Reels / TikTok / Shorts, sent to the admin | `src/jobs/video.ts` → `src/video.ts` |
+| | `video.yml` | 9 s vertical video of a deal for Reels / TikTok / Shorts, sent to the admin | `src/jobs/video.ts` → `src/video.ts` |
+| | `instagram.yml` | Draws one story, feed post, reel or carousel and publishes it, or only sends a sample to the admin | `src/jobs/instagram.ts` → `src/publishers/instagram.ts` |
 | | `links.yml` | More than 3 product links in one admin message (e.g. a batch of `meli.la` links): each becomes a preview, no 30 s limit | `src/jobs/links.ts` → `postFromLink` in `src/bot.ts` |
 | | `ci.yml` | Typecheck + tests on pull requests (and inside `deploy.yml`) | `test/` |
 | **Neon** | Postgres | Products, price history, posts, links, clicks, deliveries, roundups, polls, X spend | `migrations/`, all SQL in `src/repo.ts` |
@@ -97,6 +100,8 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | **Hugging Face** | File download, no key | Weights of the model that cuts products out, only when they aren't cached yet | `src/jobs/cutout.ts` |
 | **Telegram** | Bot API | Previews and buttons for the admin, posts in the groups, banners on ended deals | `src/telegram.ts`, `src/bot.ts` |
 | **X** | API v2 (pay-per-use) | Post without link + product photo, reply with the link, within the budget | `src/channels/x.ts`, `src/publishers/x.ts` |
+| **Instagram** | API with Instagram Login (`graph.instagram.com`) | Stories, feed, reels and the daily carousel on the professional account; 60-day token renewed weekly | `src/instagram.ts`, `src/publishers/instagram.ts`, `src/instagram-token.ts` |
+| **Cloudflare Workers AI** | `AI` binding | Product scenes (FLUX.2) for the jobs, through the Worker | `src/ai/images/route.ts` |
 | **WhatsApp** | Share link · Evolution · Z-API | One-tap share for the admin, or automatic sending through a gateway | `src/channels/whatsapp.ts`, `src/publishers/whatsapp.ts`, `src/share.ts` |
 | **Google Cloud VM** (only with `WHATSAPP_MODE=evolution`) | Evolution API in Docker (e2-micro, free) | Stays logged in to a dedicated WhatsApp number and sends the posts; each search run checks its session | `deploy/evolution/`, [WHATSAPP.md](./WHATSAPP.md) |
 | **GitHub API** | `workflow_dispatch` | Lets the Worker (cron, `/buscar`, AI retry) start Actions workflows | `triggerCollect` in `src/bot.ts` |
@@ -278,15 +283,47 @@ sequenceDiagram
 
 | When (Brasília) | Who | What |
 |---|---|---|
-| Every 5 min | Worker cron `*/5 * * * *` | Send on previews whose line the admin didn't write in 1 h, with name and price only (`releaseUncaptioned`); then publish the next queued post whose time has come (`publishDue`) |
+| Every 5 min | Worker cron `*/5 * * * *` | Send on previews whose line the admin didn't write in 1 h, with name and price only (`releaseUncaptioned`); then publish the next queued post whose time has come (`publishDue`, nothing while paused), start at most one Instagram post (`instagramTick`) and leave a sign of life (`heartbeat`, what "Robô no ar" reads) |
 | 6h, 12h, 18h | Worker cron `7 9,15,21 * * *` | Start `collect.yml` (deal search). Its approved posts are spread until the next search (`COLLECT_HOURS`, `spreadSlot` in `src/schedule.ts`). 🔎 / `/buscar` runs one any time |
-| Every hour at :37 | Worker cron `37 * * * *` | Weekly polls (`pollTick`, `src/polls.ts`): the groups' preview at `POLL_GROUPS_AT` (default Wed 19h), X's at `POLL_X_AT` (default Thu 12h), and closing the due ones. Only during a campaign (`CAMPAIGN_TAG` + `CAMPAIGN_UNTIL`): extra deal search inside `POSTING_HOURS`; "Top do dia" preview at 12h and 19h. The polls share this cron because Cloudflare's free plan allows few triggers |
+| Every hour at :37 | Worker cron `37 * * * *` | Weekly polls (`pollTick`, `src/polls.ts`): the groups' preview at `POLL_GROUPS_AT` (default Wed 19h), X's at `POLL_X_AT` (default Thu 12h), and closing the due ones. The day's summary to the admin from the chosen hour on, once (`summaryTick`). Only during a campaign (`CAMPAIGN_TAG` + `CAMPAIGN_UNTIL`): extra deal search inside `POSTING_HOURS`; "Top do dia" preview at 12h and 19h. The polls share this cron because Cloudflare's free plan allows few triggers |
 | Sundays 18h | Worker cron `0 21 * * SUN` | Weekly Top 10 preview for the admin |
 | Daily ~3h | GitHub schedule (`backup.yml`) | `pg_dump` backup |
 | On demand | Worker → `heal.yml` | Rewrite captions that fell back to a template |
 | On demand | Worker → `image.yml` (🖼️, or a link the admin sends with `IMAGE_MODEL` set) | Make an AI photo of the product and swap it into the preview |
-| On demand | Worker → `video.yml` (🎬 / `/video id`) | Build a 10 s vertical video with ffmpeg and send it to the admin chat |
+| On demand | Worker → `video.yml` (🎬 / `/video id`) | Build a 9 s vertical video with ffmpeg and send it to the admin chat |
+| On demand | Worker → `instagram.yml` (`instagramTick`, or the buttons on `/admin`) | Publish one row of `instagram_posts`, or send a sample |
 | On demand | Worker → `links.yml` (4+ links in one message) | Turn each link into a preview |
+
+**Settings the admin changes** (`/admin/ajustes`, `src/settings.ts`) are rows of `settings`
+on top of the environment's values. `withSettings` applies them in the Worker's crons, in the
+webhook and in the jobs; an invalid or missing row leaves the environment's value.
+
+### 4.6 Instagram
+
+```mermaid
+sequenceDiagram
+  participant W as Worker (every 5 min)
+  participant DB as Postgres
+  participant J as instagram.yml
+  participant T as Telegram (files)
+  participant I as Instagram
+  W->>DB: limits, hours, spacing: what is due? best discount of the last 24 h
+  W->>DB: insert instagram_posts (queued), once per deal and format
+  W->>J: workflow_dispatch(id)
+  J->>DB: queued → running
+  J->>J: price check, draw the picture or the reel (social-art.ts, video.ts)
+  J->>T: pictures as files (silent)
+  J->>I: container with /ig/:id-:n.jpg, or the reel's bytes
+  I->>W: GET /ig/:id-:n.jpg
+  J->>I: publish
+  J->>DB: published + link, or failed + why
+```
+
+It isn't a channel in `src/channels/`: not every deal goes there, and it has its own rhythm.
+A failed one is only tried again by the admin, because a lost answer may still have been a
+post. The Worker knows that a token exists (`INSTAGRAM_READY`), never the token; the renewed
+one is kept in `settings`, encrypted with a key made from `TELEGRAM_WEBHOOK_SECRET`. The API has no
+link stickers, so pictures say "link na bio".
 
 Cloudflare numbers weekdays 1–7 or `SUN`–`SAT`; a rejected cron throws out every
 schedule of the deploy, so `test/unit.test.ts` checks them.
@@ -480,6 +517,22 @@ erDiagram
     text fallback "failed | daily_limit | budget | no_model"
     jsonb attempts "every image model tried"
   }
+  settings {
+    text key PK "src/settings.ts, plus the clocks' state"
+    jsonb value
+    timestamptz updated_at
+  }
+  instagram_posts {
+    int id PK
+    text kind "story | feed | reel | carousel"
+    int post_id FK "null for a carousel"
+    int_array post_ids
+    date day "Brasília; one carousel a day"
+    text status "queued | running | published | failed"
+    jsonb files "Telegram file ids served at /ig"
+    text permalink
+    text error
+  }
   ml_suggestions {
     text external_id PK
     date day PK "one batch a day"
@@ -533,7 +586,11 @@ always integer cents.
 | `POST /mcp` | MCP server (Streamable HTTP, stateless, JSON replies, no login): `search_deals`, `latest_deals`, `get_deal`, `community_links`. Buy links are "web" links with target `ai` (the AI channel on the dashboard). `src/mcp.ts` |
 | `GET /api/ofertas`, `/api/ofertas/:id`, `/openapi.json` | Same search as JSON (`q`, `preco_max`, `loja`, `limite`) for ChatGPT GPT actions and other agents; CORS open |
 | `GET /privacidade` | Privacy notice (needed to publish a GPT with actions) |
-| `GET /admin`, `/admin/ofertas`, `/admin/canais`, `/admin/categorias`, `/admin/enquetes`, `/admin/saude` | The admin's dashboard (`src/admin/`): overview, deals, channels and sources, categories and stores, polls (next options, votes, winners), health (last search, failed posts, photo fallbacks). `?periodo=hoje\|7\|30\|90\|custom&de=&ate=` in Brasília days. 404 unless `ADMIN_USER` + `ADMIN_PASSWORD` are set; never cached, indexed or framed |
+| `GET /admin`, `/admin/criar`, `/admin/ajustes` | The admin's central (`src/admin/`): **Hoje** (what needs attention, today's numbers, queue, previews to approve, networks, stores, latest posts), **Criar** (links, coupon, search, Top 10, polls, media, invite links), **Ajustes** (settings saved in `settings`). 404 unless `ADMIN_USER` + `ADMIN_PASSWORD` are set; never cached, indexed or framed |
+| `GET /admin/resultados`, `/admin/ofertas`, `/admin/canais`, `/admin/categorias`, `/admin/enquetes`, `/admin/saude` | **Resultados**: overview, deals, channels and sources, categories and stores, polls (next options, votes, winners), health (last search, failed posts, photo fallbacks). `?periodo=hoje\|7\|30\|90\|custom&de=&ate=` in Brasília days |
+| `POST /admin/acao`, `/admin/criar`, `/admin/ajustes` | The central's buttons and forms (`src/admin/actions.ts`): signed in and same origin only; the work finishes in the background (`waitUntil`), then back to the page with a message (`das_flash` cookie) |
+| `GET /ig/:id-:n.jpg` | A picture on its way to Instagram (Instagram fetches pictures from a public address); 404 except while its `instagram_posts` row is `running` |
+| `POST /internal/image?model=` | Runs a FLUX.2 model through the Worker's own AI binding for the GitHub jobs, so no API token can expire (`src/ai/images/route.ts`); bearer key derived from `TELEGRAM_WEBHOOK_SECRET` |
 | `GET /admin/login`, `POST /admin/login`, `POST /admin/logout` | Signed cookie for 7 days (`Path=/admin`, HttpOnly, SameSite=Lax); forms only from the same origin; 5 tries per address every 15 minutes (`admin_login_attempts`) |
 | `GET /<INDEXNOW_KEY>.txt` | IndexNow key file. With `INDEXNOW_KEY` set, every published deal page is pinged to IndexNow (Bing, which feeds ChatGPT search; Yandex…) from `finishPublishing` |
 | `GET /robots.txt`, `/health` | Search engines and AI crawlers (named explicitly, same rules), sitemap link; deploy smoke test |
@@ -593,7 +650,10 @@ Every chat-model call goes through `runTask` (`src/ai/tasks.ts`). Defaults below
 | `src/channels/*` | One adapter per channel (table above): mode, targets, text, sending, budget, banner, Top 10, health check. `index.ts` lists them in sending order |
 | `src/bot.ts` | Telegram commands and buttons, links sent by the admin |
 | `src/http.ts` | Worker routes and cron dispatch |
-| `src/admin/*` | `/admin` dashboard: `routes.ts` (login, headers), `auth.ts`, `period.ts`, one file per tab (`overview.ts`, `deals.ts`, `channels.ts`, `categories.ts`, `polls.ts`, `health.ts`), server-drawn SVG (`charts.ts`), inlined CSS and script (`assets.ts`). No library |
+| `src/central.ts`, `src/settings.ts` | Sign of life and daily summary; what the admin changes on `/admin/ajustes` |
+| `src/instagram.ts`, `src/instagram-token.ts` | When and what goes to Instagram; the renewed token, sealed |
+| `src/jobs/social-art.ts`, `src/jobs/social-source.ts`, `src/video.ts` | Story, feed and carousel pictures, and the reel made of the same pieces moved by ffmpeg. Jobs only |
+| `src/admin/*` | `/admin` central: `routes.ts` (login, headers), `auth.ts`, `period.ts`, `actions.ts` (every button), one file per screen (`today.ts`, `create.ts`, `adjust.ts`, `overview.ts`, `deals.ts`, `channels.ts`, `categories.ts`, `polls.ts`, `health.ts`), server-drawn SVG (`charts.ts`), inlined CSS and script (`assets.ts`). No library |
 | `src/ai/client.ts` | The only code that calls chat models: fallback across providers, busy retries, timeouts, reading replies |
 | `src/ai/track.ts` | Measures every AI call: a log line per attempt, a row per call in `ai_calls` (read by `/admin/saude`) |
 | `src/ai/tasks.ts` | The AI tasks (table below): default parameters, `runTask` |

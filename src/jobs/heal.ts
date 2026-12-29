@@ -5,13 +5,14 @@ import { trackAiCalls } from "../ai/track.ts";
 import { healTemplateCaptions } from "../collect.ts";
 import { loadConfig } from "../config.ts";
 import { createNodeDb } from "../db-node.ts";
+import { withSettings } from "../settings.ts";
 import { pendingTemplatePosts } from "../repo.ts";
 import { sendText } from "../telegram.ts";
 import { escapeHtml, truncate } from "../util.ts";
 
 const settings = loadConfig(process.env);
 const db = createNodeDb(settings.databaseUrl);
-const { cfg, flush } = trackAiCalls(settings, db, "jobs");
+const { cfg, flush } = trackAiCalls(await withSettings(settings, db), db, "jobs");
 try {
   const healed = await healTemplateCaptions(cfg, db, console.log);
   const left = await pendingTemplatePosts(db, 10);

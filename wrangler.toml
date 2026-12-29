@@ -19,5 +19,9 @@ crons = ["7 9,15,21 * * *", "*/5 * * * *", "0 21 * * SUN", "37 * * * *"]
 [assets]
 directory = "./public"
 
+# Workers AI for the jobs' pictures (POST /internal/image, src/ai/images/route.ts): no API token needed.
+[ai]
+binding = "AI"
+
 [observability]
 enabled = true

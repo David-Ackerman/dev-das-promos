@@ -67,7 +67,7 @@ describe("image reports", () => {
   it("says why no model was tried", async () => {
     assert.equal((await run({ generatedToday: async () => 999 })).fallback, "daily_limit");
     assert.equal((await run({ paidThisMonth: async () => 5 })).fallback, "budget");
-    assert.equal((await run({}, { ...cfg.images, model: undefined, checkModel: undefined })).outcome, "store");
+    assert.equal((await run({}, { ...cfg.images, model: undefined, checkModels: [] })).outcome, "store");
   });
   it("never lets a failing report change the decision", async () => {
     const f = mockFetch([["cdn/x.png", () => new Response("", { status: 404 })]]);
@@ -273,7 +273,7 @@ describe("categories, polls and health numbers", { skip: !hasDb && "no test data
       "/admin/categorias": ["Categoria × loja", "SSD e armazenamento"],
       "/admin/enquetes": ["Próxima prévia", "vencedor</small>", "3 <small>75%</small>"],
       "/admin/saude": ["Última busca", "Posts com falha", "chat not found", "Modelos de imagem", "Modelos de texto", "95%"],
-      "/admin": ["Cliques por hora do dia"],
+      "/admin/resultados": ["Cliques por hora do dia"],
       "/admin/ofertas": ["Por versão do prompt", "caption@1"],
     };
     for (const [path, texts] of Object.entries(expected)) {

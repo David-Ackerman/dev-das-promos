@@ -46,7 +46,16 @@ Everything runs on free plans: **GitHub Actions**, **Cloudflare Workers** and **
 
 Each preview also tells you, from our own price history, whether the deal is real: **📉** lowest price we've seen in 30 days, **↔️** same price as before, or **⚠️** it was recently cheaper (with the price). Only you see that line.
 
-**Admin dashboard.** `PUBLIC_BASE_URL/admin`, with the login you set in the `ADMIN_USER` and `ADMIN_PASSWORD` Secrets (password of 12+ characters; then run **Deploy**). The tabs share a period selector (today, 7, 30, 90 days or any dates up to a year; past 92 days the charts go week by week):
+**Central (`/admin`).** `PUBLIC_BASE_URL/admin`, with the login you set in the `ADMIN_USER` and `ADMIN_PASSWORD` Secrets (password of 12+ characters; then run **Deploy**). Four screens, with **Pausar** and **Publicar a próxima agora** always on top:
+
+- **Hoje:** what needs you, today's numbers, the queue (publish now, take out, change the time), previews to approve, each network, each store (on/off) and the latest posts.
+- **Criar:** paste links, make a coupon, start a search, the Top 10 or a poll, ask for a picture, video or Instagram post of a deal, and make a named invite link.
+- **Ajustes:** interval and hours, silent hours on Telegram, the daily summary, Instagram, X and WhatsApp. It takes effect in up to 5 minutes, without a deploy; the Variables stay as the defaults.
+- **Resultados:** the reports below.
+
+**Instagram** (optional). The bot can publish stories, feed posts, reels and a daily "Achados do dia" carousel by itself, picked from the best deals of the last 24 hours. You need a professional account (Criador or Empresa) and a token from [developers.facebook.com](https://developers.facebook.com) (your app → Instagram → *API setup with Instagram business login* → *Generate token*), saved as the `INSTAGRAM_ACCESS_TOKEN` Secret; then run **Deploy**. The bot renews the token. Without it, **Amostra Instagram** sends you the pictures to post by hand. Instagram's API can't add link stickers to stories, so everything points to the link in your bio.
+
+The reports share a period selector (today, 7, 30, 90 days or any dates up to a year; past 92 days the charts go week by week):
 
 - **Visão geral:** clicks, posts, Telegram joins and what X and AI images cost, per day, against the previous period, plus this month's budgets.
 - **Ofertas:** the most clicked deals with store, category, price and discount, and the deals posted over 24h ago that nobody ever clicked.
@@ -251,6 +260,8 @@ src/
   categories.ts     category shelves and categoryOf(title)                (Worker)
   seo.ts mcp.ts     sitemap, feed, llms.txt; MCP server and JSON API      (Worker)
   ai/               chat client, AI tasks and their prompts, image models
+  central.ts settings.ts   the central's clocks and what it can change
+  instagram.ts      what goes to Instagram and when (jobs/instagram.ts posts it)
   ai.ts review.ts   captions; the second AI that checks them and the channel's theme
   images.ts         photo check and AI scenes; quality.ts what's worth posting
   mlbatch.ts        daily Mercado Livre picks; video.ts short videos      (GitHub Actions)
@@ -258,7 +269,7 @@ src/
   jobs/             CLI entry points used by npm scripts and workflows
 migrations/         SQL, applied once each, never rolled back
 .github/workflows/  deploy (push to main), ci (PRs), backup (daily), restore (by hand), ai-check (by hand);
-                    started by the Worker: collect (cron), heal, image, links, video
+                    started by the Worker: collect (cron), heal, image, instagram, links, video
 deploy/evolution/   WhatsApp gateway server (docs/WHATSAPP.md)
 test/fixtures/golden/  what each channel and AI model is sent today (UPDATE_GOLDEN=1 npm test rewrites it)
 ```
