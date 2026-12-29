@@ -97,7 +97,6 @@ publishing queue), and Neon Postgres is the single source of truth both share.
 | **Amazon** | Creators API · product pages | Search (needs an eligible account); pages read for links the admin sends and price checks | `src/providers/amazon.ts`, `src/manual.ts` |
 | **Mercado Livre** | Product / showcase pages | `meli.la` affiliate links open the showcase; the featured card gives name, photo, price | `src/manual.ts` |
 | **Groq · Gemini · OpenRouter** | Chat completions | One-joke captions + brand hashtag; tried in order, each with its own free quota | `src/ai/client.ts` |
-| **Hugging Face** | File download, no key | Weights of the model that cuts products out, only when they aren't cached yet | `src/jobs/cutout.ts` |
 | **Telegram** | Bot API | Previews and buttons for the admin, posts in the groups, banners on ended deals | `src/telegram.ts`, `src/bot.ts` |
 | **X** | API v2 (pay-per-use) | Post without link + product photo, reply with the link, within the budget | `src/channels/x.ts`, `src/publishers/x.ts` |
 | **Instagram** | API with Instagram Login (`graph.instagram.com`) | Stories, feed, reels and the daily carousel on the professional account; 60-day token renewed weekly | `src/instagram.ts`, `src/publishers/instagram.ts`, `src/instagram-token.ts` |
@@ -664,9 +663,8 @@ Every chat-model call goes through `runTask` (`src/ai/tasks.ts`). Defaults below
 | `src/ai.ts` | `generateCaption`: the caption task, or a template line when no model answers |
 | `src/timing.ts` | Time per step of a search run (log line and the ⏱️ line of the summary) |
 | `src/images.ts` | Photo check and the fallback chain: Cloudflare Workers AI (free) → Gemini (paid, `IMAGE_PAID_MONTHLY_USD`) → branded background; spend in `image_usage` |
-| `src/jobs/image-tools.ts` | Pixel work with `sharp` (white/blank detection, branded background; a white card when the cut-out isn't safe). Jobs only: never import it from Worker code |
+| `src/jobs/image-tools.ts` | Pixel work with `sharp` (white/blank detection, branded background with the whole store photo on a white card). Jobs only: never import it from Worker code |
 | `src/jobs/brand-art.ts`, `src/jobs/assets/` | The channel's picture around the product, and the strip under an AI scene: logo, slogan, price, discount tag and store; bundled fonts (Poppins, OFL). Jobs only |
-| `src/jobs/cutout.ts` | Finds the product in a white-background photo with BiRefNet lite (MIT) through `onnxruntime-node`. Weights pinned by hash, downloaded from Hugging Face to `.cache/models` (kept by `actions/cache`); needs ~7 GB of free memory. Jobs only |
 | `src/mlbatch.ts`, `src/providers/mercadolivre.ts` | Once a day, Mercado Livre best sellers (official API) sent to the admin to make affiliate links; table `ml_suggestions` |
 | `src/providers/amazon-scrape.ts` | Opt-in reader of public Amazon search pages (`AMAZON_SCRAPE=on`) |
 | `src/manual.ts` | Reading store pages for links the admin sends |

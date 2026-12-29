@@ -31,7 +31,5 @@ jobs:
           cache: npm
           cache-dependency-path: package.json
       - run: npm install --no-audit --no-fund
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip # no GPU files
       - run: npm run typecheck
       - run: npm test

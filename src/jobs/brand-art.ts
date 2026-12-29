@@ -51,7 +51,6 @@ function backdrop(area: Box, extra: string): Buffer {
     <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="${SIZE / 2}" cy="${cy}" r="${area.height * 0.72}">
       <stop offset="0" stop-color="#5fb4ff" stop-opacity="0.95"/><stop offset="0.5" stop-color="#1f6fd6" stop-opacity="0.6"/><stop offset="1" stop-color="#1f6fd6" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="floor"><stop offset="0" stop-color="#000" stop-opacity="0.5"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
   </defs>
   <rect width="${SIZE}" height="${SIZE}" fill="${NAVY}"/>
   <rect width="${SIZE}" height="${SIZE}" fill="url(#glow)"/>
@@ -97,22 +96,20 @@ async function offerParts(offer: Offer): Promise<{ shapes: string; layers: Overl
   return { shapes, layers };
 }
 
-/** `product` is a cut-out (transparent around it), or a whole photo that goes on a white card. */
-export async function brandArt(product: Buffer, cutOut: boolean, offer?: Offer): Promise<Uint8Array> {
+/** `product` is the whole photo: it goes on a white card. */
+export async function brandArt(product: Buffer, offer?: Offer): Promise<Uint8Array> {
   const area = offer ? AREA.offer : AREA.plain;
-  const pad = cutOut ? 0 : 32;
+  const pad = 32;
   const { data, info } = await sharp(product)
     .resize(area.width - 2 * pad, area.height - 2 * pad, { fit: "inside" })
     .png()
     .toBuffer({ resolveWithObject: true });
   const left = Math.round((SIZE - info.width) / 2);
   const top = area.top + Math.round((area.height - info.height) / 2);
-  const under = cutOut
-    ? `<ellipse cx="${SIZE / 2}" cy="${top + info.height}" rx="${Math.round(info.width * 0.55)}" ry="26" fill="url(#floor)"/>`
-    : rect(area, 40, 'fill="#ffffff"');
+  const card = rect(area, 40, 'fill="#ffffff"');
   const { shapes, layers } = offer ? await offerParts(offer) : { shapes: "", layers: [] };
   const slogan = await text(SLOGAN, 28, CYAN, "SemiBold");
-  const out = await sharp(backdrop(area, under + shapes))
+  const out = await sharp(backdrop(area, card + shapes))
     .composite([
       { input: LOGO, left: MARGIN - 12, top: 28 },
       { input: data, left, top },

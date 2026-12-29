@@ -55,8 +55,8 @@ up to date when you add a route, cron, workflow, table or provider).
   model must keep the product identical and add no text (`src/images.ts`). A
   white-background photo never goes out from the jobs: the last fallback is the
   branded background (`src/jobs/image-tools.ts`, uses `sharp`, never import it
-  from Worker code). The product is cut out by a model (`src/jobs/cutout.ts`),
-  never by colour: white products lose pieces. In doubt, use the white card.
+  from Worker code). The store's photo goes on it
+  whole, on a white card: never remove its background (the owner's choice, cut-outs tore products).
   Our pictures show the price (`src/jobs/brand-art.ts`; AI scenes in a strip below,
   never over the scene), so each is kept twice, with and without:
   `postImageFileId` serves the one without when the price changed.

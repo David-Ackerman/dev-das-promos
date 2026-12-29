@@ -192,12 +192,12 @@ describe("Instagram pictures and video", () => {
     assert.deepEqual(sizes, ["jpeg 1080x1920", "jpeg 1080x1350", "jpeg 1080x1350"]);
   });
   it("keeps every piece inside the picture, the discount only when it's real", async () => {
-    const layers = await socialLayers({ image: await product, look: "cut" }, spec, "tall");
+    const layers = await socialLayers({ image: await product, look: "card" }, spec, "tall");
     for (const l of [layers.hook, layers.product, layers.info, layers.tag!]) {
       assert.ok(l.left >= 0 && l.top >= 0 && l.left + l.width <= 1080 && l.top + l.height <= 1920, JSON.stringify({ ...l, input: 0 }));
     }
     assert.match(videoFilter(layers), /\[4:v\].*\[d\]format=yuv420p\[v\]$/);
-    const plainLayers = await socialLayers({ image: await product, look: "cut" }, { ...spec, offer: { ...spec.offer, originalPriceCents: null } }, "tall");
+    const plainLayers = await socialLayers({ image: await product, look: "card" }, { ...spec, offer: { ...spec.offer, originalPriceCents: null } }, "tall");
     assert.equal(plainLayers.tag, undefined);
     assert.match(videoFilter(plainLayers), /\[c\]format=yuv420p\[v\]$/);
   });

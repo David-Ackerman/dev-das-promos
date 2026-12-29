@@ -2,28 +2,18 @@
 // native library, so nothing reachable from the Worker may import this file.
 // images.ts takes it as `ImageTools`.
 //
-// brand() is the free fallback that always works: the REAL product, cut out of
-// its white background (cutout.ts), in the channel's picture (brand-art.ts).
-// The product is never redrawn. When the cut-out can't be made or looks wrong, the whole photo goes
-// on a rounded white card instead: never a product with pieces missing.
+// brand() is the free fallback that always works: the store's photo as it is, white background
+// included, on a white card in the channel's picture (brand-art.ts). The background is never
+// removed: that tore pieces off white products and off texts in the photo.
 import sharp from "sharp";
 import type { Branded, ImageTools, Offer } from "../images.ts";
 import type { UploadedImage } from "../telegram.ts";
-import { errorMessage } from "../util.ts";
 import { brandArt, sceneArt } from "./brand-art.ts";
-import { type Segment, segment } from "./cutout.ts";
 import type { Subject } from "./social-art.ts";
 
 /** A pixel this light and this grey counts as studio background. */
 const WHITE_MIN = 236;
 const WHITE_SPREAD = 14;
-
-/** A good mask is nearly all yes or no; one with more doubt than this has blurry holes. */
-const MAX_UNSURE = 0.2;
-/** Share of the clearly coloured or dark pixels the mask may leave out (deep shadows). */
-const MAX_LOST = 0.05;
-/** Grey area missing inside the product, compared to what was kept. Thin products (hooks, cables) reach 0.15 with a shadow behind them. */
-const MAX_HOLES = 0.25;
 
 const isWhite = (r: number, g: number, b: number) => Math.min(r, g, b) >= WHITE_MIN && Math.max(r, g, b) - Math.min(r, g, b) <= WHITE_SPREAD;
 
@@ -109,100 +99,21 @@ async function analyze(photo: UploadedImage): Promise<{ whiteBackground: boolean
   return { whiteBackground: whiteFrame || studio >= STUDIO_AREA, whiteFrame, blank };
 }
 
-/** A pixel no studio light or soft shadow on white could make: certainly product. */
-const isProduct = (r: number, g: number, b: number) => Math.max(r, g, b) < 70 || Math.max(r, g, b) - Math.min(r, g, b) > 50;
-
-/**
- * Pixels the mask left out that aren't white and have product to the left, to the right and
- * above: the front of a white bag, say. A shadow on the floor is outside or below the product.
- */
-function holes(data: Buffer, mask: Uint8Array, width: number, height: number): number {
-  const above = new Uint8Array(width);
-  let count = 0;
-  for (let y = 0; y < height; y++) {
-    const row = mask.subarray(y * width, (y + 1) * width);
-    const first = row.findIndex((a) => a >= 128);
-    if (first < 0) continue;
-    const last = row.findLastIndex((a) => a >= 128);
-    for (let x = first; x <= last; x++) {
-      const i = (y * width + x) * 3;
-      if (row[x]! >= 128) above[x] = 1;
-      else if (above[x] && Math.min(data[i]!, data[i + 1]!, data[i + 2]!) < 235) count++;
-    }
-  }
-  return count;
-}
-
-/** The product without its background, cropped to its edges; undefined when the mask can't be trusted. */
-async function cutOut(photo: UploadedImage, segment: Segment): Promise<Buffer | undefined> {
-  const { data, width, height } = await rgb(photo, 1400);
-  const mask = await segment(data, width, height);
-  const rgba = Buffer.alloc(width * height * 4);
-  let [left, top, right, bottom] = [width, height, -1, -1];
-  let solid = 0;
-  let unsure = 0;
-  let certain = 0;
-  let lost = 0;
-  for (let p = 0; p < width * height; p++) {
-    const alpha = mask[p]!;
-    if (alpha >= 128) solid++;
-    if (alpha > 50 && alpha < 205) unsure++;
-    if (isProduct(data[p * 3]!, data[p * 3 + 1]!, data[p * 3 + 2]!)) {
-      certain++;
-      if (alpha < 128) lost++;
-    }
-    if (alpha < 8) continue;
-    // An edge pixel is part product, part white: take the white out, so no halo is left.
-    for (let c = 0; c < 3; c++) rgba[p * 4 + c] = Math.max(0, Math.round(255 - ((255 - data[p * 3 + c]!) * 255) / alpha));
-    rgba[p * 4 + 3] = alpha;
-    if (alpha < 128) continue;
-    const x = p % width;
-    const y = (p - x) / width;
-    left = Math.min(left, x);
-    right = Math.max(right, x);
-    top = Math.min(top, y);
-    bottom = Math.max(bottom, y);
-  }
-  if (solid < width * height * 0.01) return undefined;
-  if (unsure > solid * MAX_UNSURE || lost > certain * MAX_LOST || holes(data, mask, width, height) > solid * MAX_HOLES) return undefined;
-  return sharp(rgba, { raw: { width, height, channels: 4 } })
-    .extract({ left, top, width: right - left + 1, height: bottom - top + 1 })
-    .png()
-    .toBuffer();
-}
-
 /** For the white card, which has its own margin: without the photo's. */
 async function wholePhoto(photo: UploadedImage): Promise<Buffer> {
   const flat = await sharp(photo.bytes).rotate().flatten({ background: "#ffffff" }).png().toBuffer();
   return sharp(flat).trim({ background: "#ffffff", threshold: 3 }).png().toBuffer().catch(() => flat);
 }
 
-/** The product cut out of its studio background, or the whole photo when that can't be done well. */
-export async function productOf(photo: UploadedImage, segment: Segment): Promise<{ image: Buffer; cutOut: boolean }> {
-  let product: Buffer | undefined;
-  // Only studio photos. Less white than analyze() asks for: a product that fills the frame covers most of the border.
-  const { whiteEdge, studio } = await look(photo);
-  if (whiteEdge >= 0.25 || studio >= STUDIO_AREA) {
-    product = await cutOut(photo, segment).catch((error) => {
-      console.log(`cut-out failed, using the white card: ${errorMessage(error)}`);
-      return undefined;
-    });
-  }
-  return { image: product ?? (await wholePhoto(photo)), cutOut: Boolean(product) };
-}
+const brand = async (photo: UploadedImage, offer?: Offer): Promise<Branded> => {
+  const image = await wholePhoto(photo);
+  return bothVersions((o) => brandArt(image, o), offer);
+};
 
-async function brand(photo: UploadedImage, segment: Segment, offer?: Offer): Promise<Branded> {
-  const { image, cutOut } = await productOf(photo, segment);
-  return bothVersions((o) => brandArt(image, cutOut, o), offer);
-}
-
-/** The product for a picture of another shape (social-art.ts): cut out, on a card, or a photo that is already a scene. */
-export async function subjectOf(photo: UploadedImage, find: Segment = segment): Promise<Subject> {
-  if (!(await analyze(photo)).whiteBackground) {
-    return { image: await sharp(photo.bytes).rotate().png().toBuffer(), look: "scene" };
-  }
-  const { image, cutOut } = await productOf(photo, find);
-  return { image, look: cutOut ? "cut" : "card" };
+/** The product for a picture of another shape (social-art.ts): on a white card, or a photo that is already a scene. */
+export async function subjectOf(photo: UploadedImage): Promise<Subject> {
+  if ((await analyze(photo)).whiteBackground) return { image: await wholePhoto(photo), look: "card" };
+  return { image: await sharp(photo.bytes).rotate().png().toBuffer(), look: "scene" };
 }
 
 async function bothVersions(art: (offer?: Offer) => Promise<Uint8Array>, offer?: Offer): Promise<Branded> {
@@ -218,7 +129,4 @@ async function shrink(photo: UploadedImage, max: number): Promise<UploadedImage>
   return { bytes: new Uint8Array(out), mime: "image/jpeg" };
 }
 
-/** `segment` is replaced in tests: the real one downloads a model. */
-export const createImageTools = (find: Segment = segment): ImageTools => ({ analyze, brand: (photo, offer) => brand(photo, find, offer), frame, shrink });
-
-export const imageTools: ImageTools = createImageTools();
+export const imageTools: ImageTools = { analyze, brand, frame, shrink };

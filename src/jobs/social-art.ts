@@ -9,11 +9,11 @@ import { type Box, CYAN, LOGO, NAVY, ORANGE, priceTexts, rect, storeText, text }
 
 const W = 1080;
 
-/** The product to show: cut out of its white background, or a whole photo. */
+/** The photo to show, always whole. */
 export interface Subject {
   image: Buffer;
-  /** cut = transparent around it; card = on a white card; scene = a photo with its own background. */
-  look: "cut" | "card" | "scene";
+  /** card = on a white card; scene = a photo with its own background. */
+  look: "card" | "scene";
 }
 
 export interface SocialSpec {
@@ -101,20 +101,17 @@ async function productLayer({ image, look }: Subject, area: Box): Promise<Layer>
     left: Math.round((W - width) / 2),
     top: area.top + Math.round((area.height - height) / 2),
   });
-  if (look === "cut") {
-    const { data, info } = await sharp(image).resize(area.width, area.height, { fit: "inside" }).png().toBuffer({ resolveWithObject: true });
-    return place(data, info.width, info.height);
-  }
   const pad = look === "card" ? 32 : 0;
   const { data, info } = await sharp(image)
     .flatten({ background: "#ffffff" })
     .resize(area.width - 2 * pad, area.height - 2 * pad, { fit: "inside" })
     .png()
     .toBuffer({ resolveWithObject: true });
-  const [width, height] = [info.width + 2 * pad, info.height + 2 * pad];
+  // The card fills the area, like in the posts; a scene keeps its own shape.
+  const { width, height } = look === "card" ? area : info;
   const round = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" rx="40" fill="#fff"/></svg>`);
   const card = await sharp({ create: { width, height, channels: 4, background: "#ffffff" } })
-    .composite([{ input: data, left: pad, top: pad }])
+    .composite([{ input: data, left: Math.round((width - info.width) / 2), top: Math.round((height - info.height) / 2) }])
     .png()
     .toBuffer();
   return place(await sharp(card).composite([{ input: round, blend: "dest-in" }]).png().toBuffer(), width, height);

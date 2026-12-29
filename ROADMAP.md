@@ -61,7 +61,7 @@ Category pages, admin photos and weekly polls are built and reviewed but not com
 | 7 | 🆕 **Stronger X priority, opt-in** (`X_POLL_RESERVED_SLOTS=1`): hold that many of X's daily slots for the X poll winner until a set hour, then release them. Only if the soft priority (Shopee extra slots only) shows little effect in `/stats` | The shipped rule changes little when the winner's deals come from Amazon / Mercado Livre | S |
 | 8 | **Small copy items in renders** (disclosure, CTA lines) | Compliance and conversion | S |
 | 9 | 🆕 **Price strip on the admin's photo, on request** (a 🏷️ button: the photo as sent, with the brand strip and price under it, like the AI scenes) | Blocked-Amazon posts look like the rest of the feed, without touching the photo itself | M |
-| 10 | **Branded image cards: the rest.** The card with logo, price and store is shipped for the AI-scene and cut-out paths (`src/jobs/brand-art.ts`); still open: a 1200×675 version for X | Better-looking posts on X | M |
+| 10 | **Branded image cards: the rest.** The card with logo, price and store is shipped for the AI-scene and white-card paths (`src/jobs/brand-art.ts`); still open: a 1200×675 version for X | Better-looking posts on X | M |
 | 11 | 🆕 **WhatsApp poll votes** through the Evolution webhook (`messages.update` poll votes), so the groups' result counts WhatsApp too. Spike first: the gateways' vote events are not reliable today | WhatsApp members vote, but only Telegram is counted | M |
 
 ### Member rewards: rules and concerns
@@ -170,4 +170,4 @@ purchases.** Sources checked on 2026-12-15; this is not legal advice.
 - **Weekly polls**: two independent polls (groups: Telegram + WhatsApp; X), each on its own
   `POLL_*_AT` time; the winner nudges the searches (groups) or opens X's extra slots (X, soft). (GROWTH §7.7)
 - Deal pages with price history, sitemap, RSS, `llms.txt`, MCP server and JSON API. (GROWTH §7.5)
-- Branded pictures: model cut-out, price on the picture, AI scenes with a price strip.
+- Branded pictures: store photo on a white card, price on the picture, AI scenes with a price strip.

@@ -7,8 +7,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import sharp from "sharp";
 import { decideImage, type ImageDeps, toBase64 } from "../src/images.ts";
-import type { Segment } from "../src/jobs/cutout.ts";
-import { createImageTools } from "../src/jobs/image-tools.ts";
+import { imageTools } from "../src/jobs/image-tools.ts";
 import { mlBatchMessage, sendMlBatch } from "../src/mlbatch.ts";
 import { fetchMercadoLivreBestSellers } from "../src/providers/mercadolivre.ts";
 import { limitedCategory } from "../src/quality.ts";
@@ -24,13 +23,6 @@ async function picture(background: string, product = "#202020"): Promise<Uint8Ar
       .toBuffer(),
   );
 }
-/** Stands in for the cut-out model: `alpha` inside the 300×300 box, nothing outside. */
-const boxMask = (alpha: (x: number, y: number) => number): Segment => async (_rgb, width, height) =>
-  Uint8Array.from({ length: width * height }, (_, p) => {
-    const [x, y] = [p % width, Math.floor(p / width)];
-    return x >= 150 && x < 450 && y >= 150 && y < 450 ? alpha(x, y) : 0;
-  });
-const imageTools = createImageTools(boxMask(() => 255));
 const isCard = async (bytes: Uint8Array) => (await pixel(bytes, 100, 540)).every((v) => v > 240);
 const pixel = async (bytes: Uint8Array, x: number, y: number) => [...(await sharp(bytes).extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer())];
 
@@ -72,37 +64,18 @@ describe("pixel work", () => {
     assert.deepEqual(await analyze(cropped), { whiteBackground: true, whiteFrame: false, blank: false });
     assert.equal((await analyze(inside)).whiteBackground, false);
   });
-  it("cuts the product out onto the branded background, keeping its colour", async () => {
-    const { image: out } = await imageTools.brand({ bytes: await picture("#ffffff"), mime: "image/png" });
-    assert.equal(out.mime, "image/jpeg");
-    const [r, g, b] = await pixel(out.bytes, 20, 20);
-    assert.ok(b! > r! && r! < 90, `corner is the dark blue brand colour, got ${r},${g},${b}`);
-    assert.ok((await pixel(out.bytes, 540, 540)).every((v) => Math.abs(v - 32) < 8), "product untouched");
-    assert.equal((await imageTools.analyze(out)).whiteBackground, false);
-  });
-  it("keeps a white product whole, with no white left around it", async () => {
-    const { image: out } = await imageTools.brand({ bytes: await picture("#ffffff", "#f8f8f8"), mime: "image/png" });
-    for (const [x, y] of [[180, 230], [540, 540], [900, 950]] as const) assert.ok((await pixel(out.bytes, x, y)).every((v) => v > 235), `product at ${x},${y}`);
-    assert.equal(await isCard(out.bytes), false);
-  });
-  it("uses the white card when the model fails or its mask looks wrong", async () => {
-    const masks: Record<string, Segment> = {
-      "no model": async () => Promise.reject(new Error("offline")),
-      "nothing found": boxMask(() => 0),
-      "half of a dark product missing": boxMask((x) => (x < 300 ? 255 : 0)),
-      "blurry": boxMask((x) => (x < 300 ? 255 : 140)),
-    };
-    for (const [name, mask] of Object.entries(masks)) {
-      const { image: out } = await createImageTools(mask).brand({ bytes: await picture("#ffffff"), mime: "image/png" });
-      assert.ok(await isCard(out.bytes), name);
-      assert.ok((await pixel(out.bytes, 20, 20))[2]! < 150, "brand colour around it");
+  it("puts the whole photo, white background included, on a card in the branded picture", async () => {
+    // Light products and a tight crop: what cutting the background out used to tear.
+    for (const colour of ["#202020", "#f0f0f0"]) {
+      const { image: out } = await imageTools.brand({ bytes: await picture("#ffffff", colour), mime: "image/png" });
+      assert.equal(out.mime, "image/jpeg");
+      const [r, g, b] = await pixel(out.bytes, 20, 20);
+      assert.ok(b! > r! && r! < 90, `corner is the dark blue brand colour, got ${r},${g},${b}`);
+      assert.ok(await isCard(out.bytes), "white around the product");
+      const want = parseInt(colour.slice(1, 3), 16);
+      for (const [x, y] of [[540, 540], [300, 300], [780, 850]] as const) assert.ok((await pixel(out.bytes, x, y)).every((v) => Math.abs(v - want) < 8), `product at ${x},${y}`);
+      assert.equal((await imageTools.analyze(out)).whiteBackground, false);
     }
-  });
-  it("uses the white card when the front of a light product is missing", async () => {
-    const frame = boxMask((x, y) => (x < 190 || x >= 410 || y < 190 ? 255 : 0));
-    const photo = { bytes: await picture("#ffffff", "#e5e5e5"), mime: "image/png" };
-    assert.ok(await isCard((await createImageTools(frame).brand(photo)).image.bytes));
-    assert.equal(await isCard((await imageTools.brand(photo)).image.bytes), false, "the whole product is fine");
   });
   it("shows the offer, and makes the same picture without it", async () => {
     const photo = { bytes: await picture("#ffffff"), mime: "image/png" };
@@ -138,10 +111,6 @@ describe("pixel work", () => {
       assert.ok(off / shown.length < 0.001, "the scene is whole");
     }
     assert.notDeepEqual(image.bytes, plain!.bytes);
-  });
-  it("doesn't cut a photo that isn't on white", async () => {
-    const never: Segment = async () => assert.fail("the model was asked");
-    assert.ok((await createImageTools(never).brand({ bytes: await picture("#305080"), mime: "image/png" })).image.bytes.length);
   });
 });
 
